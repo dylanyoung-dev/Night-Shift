@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { ActionNameIcon } from './ActionIcon'
 import type { Automation, AutomationStatus, LinearState, Settings, StepsFile } from '../../../shared/types'
 import { StatusIcon } from './LinearIcons'
 import ConflictBanner from './ConflictBanner'
@@ -435,7 +436,16 @@ export default function AutomationsView({ settings, states, onSaved }: Props): J
                               <StatusIcon state={s} size={12} />
                               <span className="au-state-text">
                                 <span className="au-state-name">{s.name}</span>
-                                <span className="au-state-action">{setName || 'No action set up'}</span>
+                                <span className="au-state-action">
+                                  {(setsByState.get(s.name.toLowerCase()) ?? []).map((n, i) => (
+                                    <span key={n}>
+                                      {i > 0 && ', '}
+                                      <ActionNameIcon name={n} size={11} />
+                                      {n}
+                                    </span>
+                                  ))}
+                                  {!setName && 'No action set up'}
+                                </span>
                               </span>
                             </button>
                           )

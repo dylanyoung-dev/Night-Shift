@@ -1,0 +1,80 @@
+// The icons an action can show in the Run action menus (24×24, stroked like the app's other icons).
+// An action without one shows the default play triangle. Names are stored in the actions file.
+export interface ActionIconDef {
+  label: string
+  d: string
+  fill?: boolean // a solid shape rather than a line drawing
+}
+
+export const DEFAULT_ACTION_ICON = 'play'
+
+export const ACTION_ICONS: Record<string, ActionIconDef> = {
+  play: { label: 'Play', d: 'M7 4v16l13-8z', fill: true },
+  rocket: { label: 'Rocket', d: 'M5 15c-1.5 1.3-2 5-2 5s3.7-.5 5-2c.7-.8.7-2.1-.1-2.9a2.2 2.2 0 0 0-2.9-.1zM12 15l-3-3a22 22 0 0 1 2-3.9A12.9 12.9 0 0 1 22 2c0 2.7-.8 7.5-6 11a22.4 22.4 0 0 1-4 2zM9 12H4s.6-3 2-4c1.6-1.1 5 0 5 0M12 15v5s3-.6 4-2c1.1-1.6 0-5 0-5' },
+  wrench: { label: 'Wrench', d: 'M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.8-3.8a6 6 0 0 1-7.9 7.9l-6.9 6.9a2.1 2.1 0 0 1-3-3l6.9-6.9a6 6 0 0 1 7.9-7.9z' },
+  bug: { label: 'Bug', d: 'M8 2l1.9 1.9M16 2l-1.9 1.9M9 7.1V6a3 3 0 1 1 6 0v1.1M12 20c-3.3 0-6-2.7-6-6v-3a4 4 0 0 1 4-4h4a4 4 0 0 1 4 4v3c0 3.3-2.7 6-6 6zM12 20v-9M6.5 13H3M21 13h-3.5M6 9.5 3.5 8M18 9.5 20.5 8M6 17l-2.5 1.5M18 17l2.5 1.5' },
+  eye: { label: 'Review', d: 'M2 12s3.6-7 10-7 10 7 10 7-3.6 7-10 7S2 12 2 12zM12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6z' },
+  check: { label: 'Check', d: 'm5 12 5 5 9-10' },
+  'check-circle': { label: 'Check circle', d: 'M22 11.1V12a10 10 0 1 1-5.9-9.1M22 4 12 14l-3-3' },
+  'x-circle': { label: 'Fail', d: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM15 9l-6 6M9 9l6 6' },
+  search: { label: 'Search', d: 'M11 4a7 7 0 1 1 0 14 7 7 0 0 1 0-14zm9 16-3.5-3.5' },
+  branch: { label: 'Branch', d: 'M6 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM6 15.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM18 6.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM6 8.5v7M18 11.5a6 6 0 0 1-6 6H8.5' },
+  merge: { label: 'Merge', d: 'M6 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM18 15.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM6 8.5V21M6 9a9 9 0 0 0 9.5 9' },
+  'pull-request': { label: 'Pull request', d: 'M6 3.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM6 15.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM18 15.5a2.5 2.5 0 1 1 0 5 2.5 2.5 0 0 1 0-5zM6 8.5v7M18 15.5V9a3 3 0 0 0-3-3h-4M13 3.5 10.5 6 13 8.5' },
+  commit: { label: 'Commit', d: 'M12 9a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM3 12h6M15 12h6' },
+  code: { label: 'Code', d: 'M16 18l6-6-6-6M8 6l-6 6 6 6' },
+  terminal: { label: 'Terminal', d: 'M4 17l6-5-6-5M12 19h8' },
+  file: { label: 'File', d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6' },
+  'file-text': { label: 'Document', d: 'M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8zM14 2v6h6M8 13h8M8 17h8M8 9h2' },
+  book: { label: 'Book', d: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20V2H6.5A2.5 2.5 0 0 0 4 4.5zM4 19.5A2.5 2.5 0 0 0 6.5 22H20v-5' },
+  clipboard: { label: 'Clipboard', d: 'M9 2h6v4H9zM16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2' },
+  checklist: { label: 'Checklist', d: 'M3 6l1.5 1.5L7 5M3 13l1.5 1.5L7 12M11 6h10M11 13h10M11 20h10M3 20h4' },
+  pencil: { label: 'Pencil', d: 'M17 3a2.8 2.8 0 1 1 4 4L7.5 20.5 2 22l1.5-5.5z' },
+  chat: { label: 'Chat', d: 'M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z' },
+  sparkles: { label: 'Sparkles', d: 'M12 3l1.9 5.1L19 10l-5.1 1.9L12 17l-1.9-5.1L5 10l5.1-1.9zM19 3v4M21 5h-4M5 17v4M7 19H3' },
+  bolt: { label: 'Bolt', d: 'M13 2 4 14h7l-1 8 9-12h-7z' },
+  refresh: { label: 'Refresh', d: 'M21 12a9 9 0 0 1-15.5 6.3L3 16M3 12a9 9 0 0 1 15.5-6.3L21 8M21 3v5h-5M3 21v-5h5' },
+  clock: { label: 'Clock', d: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM12 7v5l3 2' },
+  calendar: { label: 'Calendar', d: 'M5 4h14a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2zM16 2v4M8 2v4M3 10h18' },
+  flag: { label: 'Flag', d: 'M5 21V4h11l-2 4 2 4H5' },
+  tag: { label: 'Tag', d: 'M12 2H2v10l9.3 9.3a2.4 2.4 0 0 0 3.4 0l6.6-6.6a2.4 2.4 0 0 0 0-3.4zM7 7h.01' },
+  shield: { label: 'Shield', d: 'M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z' },
+  lock: { label: 'Lock', d: 'M5 11h14v11H5zM7 11V7a5 5 0 0 1 10 0v4' },
+  key: { label: 'Key', d: 'M7.5 11a4.5 4.5 0 1 1 0 9 4.5 4.5 0 0 1 0-9zM10.7 12.3 21 2M18 5l3 3M15 8l2 2' },
+  database: { label: 'Database', d: 'M12 2c4.4 0 8 1.3 8 3s-3.6 3-8 3-8-1.3-8-3 3.6-3 8-3zM4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5M4 12c0 1.7 3.6 3 8 3s8-1.3 8-3' },
+  cloud: { label: 'Cloud', d: 'M17.5 19H9a7 7 0 1 1 6.7-9h1.8a4.5 4.5 0 1 1 0 9z' },
+  upload: { label: 'Upload', d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M17 8l-5-5-5 5M12 3v12' },
+  download: { label: 'Download', d: 'M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4M7 10l5 5 5-5M12 15V3' },
+  send: { label: 'Send', d: 'M22 2 11 13M22 2l-7 20-4-9-9-4z' },
+  package: { label: 'Package', d: 'M21 8l-9-5-9 5v8l9 5 9-5zM3 8l9 5 9-5M12 13v8' },
+  layers: { label: 'Layers', d: 'M12 2 2 7l10 5 10-5zM2 17l10 5 10-5M2 12l10 5 10-5' },
+  sliders: { label: 'Sliders', d: 'M4 21v-7M4 10V3M12 21v-9M12 8V3M20 21v-5M20 12V3M1 14h6M9 8h6M17 16h6' },
+  beaker: { label: 'Test', d: 'M9 3h6M10 3v6L4 20a1 1 0 0 0 .9 1.5h14.2A1 1 0 0 0 20 20L14 9V3M7 15h10' },
+  chart: { label: 'Chart', d: 'M4 20V10M10 20V4M16 20v-7M22 20H2' },
+  activity: { label: 'Activity', d: 'M22 12h-4l-3 9L9 3l-3 9H2' },
+  target: { label: 'Target', d: 'M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20zM12 6a6 6 0 1 0 0 12 6 6 0 0 0 0-12zM12 10a2 2 0 1 0 0 4 2 2 0 0 0 0-4z' },
+  lightbulb: { label: 'Idea', d: 'M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7c.6.5 1 1.3 1 2.3h6c0-1 .4-1.8 1-2.3A7 7 0 0 0 12 2z' },
+  user: { label: 'Person', d: 'M12 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21a8 8 0 0 1 16 0' },
+  users: { label: 'People', d: 'M9 3a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM2 21a7 7 0 0 1 14 0M16 3.1a4 4 0 0 1 0 7.8M22 21a7 7 0 0 0-4-6.3' },
+  bell: { label: 'Bell', d: 'M6 8a6 6 0 0 1 12 0c0 7 3 9 3 9H3s3-2 3-9M10.3 21a1.9 1.9 0 0 0 3.4 0' },
+  mail: { label: 'Mail', d: 'M3 5h18v14H3zM3 5l9 8 9-8' },
+  globe: { label: 'Globe', d: 'M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18zM3 12h18M12 3c2.5 2.6 3.8 5.6 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.6-3.8-9S9.5 5.6 12 3z' },
+  link: { label: 'Link', d: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1' },
+  star: { label: 'Star', d: 'M12 2l3.1 6.3 6.9 1-5 4.9 1.2 6.8L12 17.8 5.8 21l1.2-6.8-5-4.9 6.9-1z' },
+  heart: { label: 'Heart', d: 'M20.8 4.6a5.5 5.5 0 0 0-7.8 0L12 5.7l-1-1.1a5.5 5.5 0 0 0-7.8 7.8L12 21.2l8.8-8.8a5.5 5.5 0 0 0 0-7.8z' },
+  trash: { label: 'Trash', d: 'M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14' },
+  eraser: { label: 'Clean up', d: 'M7 21h10M5.5 14.5 14 6l4 4-8.5 8.5a2.1 2.1 0 0 1-3 0l-1-1a2.1 2.1 0 0 1 0-3zM10 10l4 4' },
+  scissors: { label: 'Scissors', d: 'M6 3a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM6 15a3 3 0 1 1 0 6 3 3 0 0 1 0-6zM20 4 8.1 15.9M14.5 14.5 20 20M8.1 8.1 12 12' },
+  copy: { label: 'Copy', d: 'M9 9h11v11H9zM5 15H4a1 1 0 0 1-1-1V4a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v1' },
+  sun: { label: 'Sun', d: 'M12 8a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4' },
+  moon: { label: 'Moon', d: 'M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z' },
+  fire: { label: 'Fire', d: 'M8.5 14.5A2.5 2.5 0 0 0 11 12c0-1.4-.5-2-1-3-1.1-2.1-.2-4 2-6 .5 2.5 2 4.9 4 6.5 2 1.6 3 3.5 3 5.5a7 7 0 1 1-14 0c0-1.2.4-2.3 1-3.2.3 1.3 1.3 2.7 2.5 2.7z' },
+  warn: { label: 'Warning', d: 'M12 3 2 21h20L12 3zM12 10v4M12 17.5v.5' },
+  stop: { label: 'Stop', d: 'M7 7h10v10H7z' },
+  home: { label: 'Home', d: 'M3 10 12 3l9 7v10a1 1 0 0 1-1 1h-5v-6H9v6H4a1 1 0 0 1-1-1z' },
+  image: { label: 'Image', d: 'M3 3h18v18H3zM8.5 7a1.5 1.5 0 1 1 0 3 1.5 1.5 0 0 1 0-3zM21 15l-5-5L5 21' },
+  cpu: { label: 'Chip', d: 'M6 6h12v12H6zM9 9h6v6H9zM9 2v4M15 2v4M9 18v4M15 18v4M2 9h4M2 15h4M18 9h4M18 15h4' },
+  server: { label: 'Server', d: 'M3 3h18v8H3zM3 13h18v8H3zM7 7h.01M7 17h.01' }
+}
+
+export const ACTION_ICON_NAMES = Object.keys(ACTION_ICONS)

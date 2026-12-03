@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ActionIcon } from './ActionIcon'
 import type { BoardData, IssueUpdate, LinearIssue, StepChoice } from '../../../shared/types'
 import { Avatar, DocIcon, EstimateIcon, GlimpseIcon, MilestoneIcon, PRIORITY_LABEL, PriorityIcon, StatusIcon } from './LinearIcons'
 
@@ -83,7 +84,7 @@ export default function IssueMenu({ issue, board, mode, at, onMode, onUpdate, on
               : runActions.map((a) => ({
               key: a.name,
               label: a.label,
-              icon: <PlayIcon />,
+              icon: <ActionIcon name={a.icon} />,
               run: () => {
                 onRun(a.name)
                 onClose()

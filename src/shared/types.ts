@@ -9,6 +9,8 @@ export const DEFAULT_WORKTREE_PATH = '$REPO/.claude/worktrees/$ID'
 // Headless `claude -p` can't show permission prompts, so anything not pre-allowed is refused.
 // Auto mode approves safe actions without asking; the Linear connector is allowed outright.
 // stream-json + verbose make Claude report each step as it happens, so the live log shows its work.
+// The built-in action on every ticket: you type a prompt and Claude runs it (one Claude step).
+export const ASK_AGENT_ACTION = 'Ask agent'
 export const CLAUDE_RUN_FLAGS = '--permission-mode auto --allowedTools mcp__claude_ai_Linear --output-format stream-json --verbose'
 export const DEFAULT_CLAUDE_COMMAND = `claude -p "/build $TICKET" ${CLAUDE_RUN_FLAGS}`
 
@@ -360,6 +362,7 @@ export interface StepDef {
 export interface StepSet {
   name: string
   label?: string // button text; defaults to the name
+  icon?: string // one of ACTION_ICONS (shared/actionIcons.ts); none shows the default play icon
   global?: boolean // not tied to a ticket: runs from the base branch, from the Run menu or an automation
   states: string[] // Linear state names (empty for a global action)
   worktree?: WorktreeConfig // overrides the Settings for runs of this set
@@ -395,6 +398,7 @@ export type RunStatus = 'queued' | 'running' | 'waiting' | 'done' | 'failed' | '
 export interface StepChoice {
   name: string
   label: string
+  icon?: string
 }
 
 // The text on a set's button.
@@ -634,7 +638,7 @@ export interface NightShiftApi {
   saveSteps(sets: StepSet[], revs?: Record<string, string>): Promise<StepsFile | { error: string; conflict?: SaveConflict }>
   openStepsFile(): Promise<void>
   getRuns(): Promise<Run[]>
-  startRun(issueId: string, setName?: string): Promise<Run | { error: string }> // setName picks one of the state's sets
+  startRun(issueId: string, setName?: string, prompt?: string): Promise<Run | { error: string }> // setName picks one of the state's sets; prompt is for Ask agent
   startGlobalRun?(name: string): Promise<Run | { error: string }> // a global action, from the base branch
   stopRun(runId: string): Promise<void>
   openLog(runId: string): Promise<void>

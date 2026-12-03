@@ -1,4 +1,5 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
+import { ACTION_ICON_NAMES } from '../shared/actionIcons'
 import { randomBytes, timingSafeEqual } from 'crypto'
 import { rmSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
@@ -32,6 +33,7 @@ const ACTION_SCHEMA = {
   properties: {
     name: { type: 'string', description: 'Unique name.' },
     label: { type: 'string', description: "Button text on a ticket's card; defaults to the name." },
+    icon: { type: 'string', enum: ACTION_ICON_NAMES, description: 'Icon in the Run action menus; leave out for the default (play).' },
     global: { type: 'boolean', description: 'Not tied to a ticket: runs from the base branch, started from the Run menu or an automation. A global action has no states, worktree or onFailure.' },
     states: { type: 'array', items: { type: 'string' }, description: 'Linear state names whose tickets offer this action (empty for global).' },
     worktree: {

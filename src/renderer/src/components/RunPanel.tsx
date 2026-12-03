@@ -1,7 +1,9 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { ActionNameIcon } from './ActionIcon'
 import { isActiveRun, type LinearIssue, type Run, type StepChoice } from '../../../shared/types'
 import Composer, { composerShown } from './Composer'
 import LogText from './LogText'
+import ActionMenu from './ActionMenu'
 import { duration, groupSteps, runColor, runLabel, stepColor, stripAnsi } from '../util'
 
 export interface RunDetailsProps {
@@ -111,14 +113,7 @@ export default function RunDetails({ issue, run, history, log, sets, onStart, on
 
   const buttons = (
     <>
-      {issue &&
-        !active &&
-        sets.map((s, i) => (
-          <button key={s.name} className={`btn${i === 0 ? ' primary' : ''}`} type="button" title={`Run "${s.name}"`} onClick={() => onStart(issue.id, s.name)}>
-            {s.label}
-          </button>
-        ))}
-      {issue && !active && !sets.length && <span className="note">No actions for {issue.stateName}. Add one on the Actions page.</span>}
+      {issue && !active && sets.length > 0 && <ActionMenu actions={sets} title={`Actions for ${issue.identifier}`} onPick={(name) => onStart(issue.id, name)} />}
       {run && active && (
         <button className="btn danger" type="button" onClick={() => onStop(run.id)}>
           Stop run
@@ -164,6 +159,7 @@ export default function RunDetails({ issue, run, history, log, sets, onStart, on
                   <button type="button" className={`run-item${i === 0 ? ' latest' : ''}`} title={`Open the log of ${r.stepsName} (${runLabel[r.status]})`} onClick={() => onOpenLog(r.id)}>
                     <span className="dot" style={{ background: runColor[r.status] }} aria-hidden="true" />
                     <span className="run-item-name">
+                      <ActionNameIcon name={r.stepsName} />
                       {r.stepsName}
                       {r.status !== 'done' && <span className="run-item-state"> · {runLabel[r.status]}</span>}
                       {r.currentStep >= 0 && isActiveRun(r.status) && r.steps[r.currentStep] && (

@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { globalRunKey, isActiveRun, orderStates, setLabel, type BoardData, type ColumnSettings, type IssueUpdate, type RemoteStatus, type LinearIssue, type Run, type Settings, type StepChoice, type StepsFile } from '../../shared/types'
+import { ASK_AGENT_ACTION, globalRunKey, isActiveRun, orderStates, setLabel, type BoardData, type ColumnSettings, type IssueUpdate, type RemoteStatus, type LinearIssue, type Run, type Settings, type StepChoice, type StepsFile } from '../../shared/types'
 import Sidebar, { View } from './components/Sidebar'
 import Board, { clearRelationsCache } from './components/Board'
 import TicketPanel, { type PanelTab } from './components/TicketPanel'
@@ -17,6 +17,8 @@ import FilterBar from './components/FilterBar'
 import { applyFilters, type Filters } from './filters'
 import { DEFAULT_STATE, forSaving, loadState, loadViews, saveState, saveViews, type SavedView, type ViewConfig, type ViewState } from './boardViews'
 import BranchPicker from './components/BranchPicker'
+import AskAgentDialog from './components/AskAgentDialog'
+import { ActionIcon, setActionIcons } from './components/ActionIcon'
 import { Icon, PlayIcon } from './components/Icons'
 import { useWide, useWideSidebar } from './useWide'
 
@@ -119,6 +121,7 @@ export default function App(): JSX.Element {
     onReset: () => setViewState(DEFAULT_STATE)
   }
   const [steps, setSteps] = useState<StepsFile | null>(null)
+  useEffect(() => setActionIcons(steps?.sets ?? []), [steps]) // for icons next to action names everywhere
   // Remote mode: the host this machine uses, and whether it's reachable right now.
   const [remoteStatus, setRemoteStatus] = useState<RemoteStatus | null>(null)
   const isRemote = settings?.mode === 'remote'
@@ -238,7 +241,9 @@ export default function App(): JSX.Element {
     }
   }, [])
 
+  // Running means working: a run waiting for your reply doesn't hold a slot (your reply queues if they're full).
   const runningCount = runs.filter((r) => r.status === 'running').length
+  const waitingCount = runs.filter((r) => r.status === 'waiting').length
   const queuedCount = runs.filter((r) => r.status === 'queued').length
 
   // Latest run per ticket, for the cards.
@@ -276,13 +281,18 @@ export default function App(): JSX.Element {
     if (view !== 'steps') void api.getSteps().then(setSteps)
   }, [board.fetchedAt, view])
 
+  // The state's actions, then the built-in Ask agent (a prompt you type), which every ticket has.
   const setsFor = useCallback(
-    (stateName: string): StepChoice[] =>
-      (steps?.sets ?? [])
+    (stateName: string): StepChoice[] => [
+      ...(steps?.sets ?? [])
         .filter((s) => s.states.some((st) => st.toLowerCase() === stateName.toLowerCase()))
-        .map((s) => ({ name: s.name, label: setLabel(s) })),
+        .map((s) => ({ name: s.name, label: setLabel(s), icon: s.icon })),
+      { name: ASK_AGENT_ACTION, label: ASK_AGENT_ACTION, icon: 'chat' }
+    ],
     [steps]
   )
+  // Ask agent's prompt box, and the start() waiting on it.
+  const [asking, setAsking] = useState<{ issue: LinearIssue; done(prompt: string | null): void } | null>(null)
   const logIssue = logRun ? board.issues.find((i) => i.id === logRun.issueId) ?? null : null
 
   // Global actions (not tied to a ticket) for the Run menu at the top of the board.
@@ -317,7 +327,16 @@ export default function App(): JSX.Element {
       setMessage(hostDownText)
       return null
     }
-    const res = await api.startRun(issueId, setName)
+    let prompt: string | undefined
+    if (setName === ASK_AGENT_ACTION) {
+      const issue = board.issues.find((i) => i.id === issueId)
+      if (!issue) return null
+      const typed = await new Promise<string | null>((done) => setAsking({ issue, done }))
+      setAsking(null)
+      if (!typed) return null
+      prompt = typed
+    }
+    const res = await api.startRun(issueId, setName, prompt)
     if ('error' in res) {
       setMessage(res.error)
       return null
@@ -380,9 +399,13 @@ export default function App(): JSX.Element {
                   )}
                   {switchingTo && <span className="status">Loading {switchingTo}…</span>}
                   <span className="spacer" />
-                  <span className="status runner-status">
+                  <span
+                    className="status runner-status"
+                    title={`${runningCount} running, up to ${settings?.maxConcurrent ?? 0} at once.${waitingCount ? ` ${waitingCount} waiting for your reply (not using a slot; your reply queues if they're all taken).` : ''}`}
+                  >
                     <span className="dot" style={{ background: runningCount ? 'var(--ok)' : 'var(--idle)' }} aria-hidden="true" />
-                    {isRemote ? hostName : 'Local'} · {runningCount} of {settings?.maxConcurrent ?? 0} running{queuedCount ? ` · ${queuedCount} queued` : ''}
+                    {isRemote ? hostName : 'Local'} · {runningCount} of {settings?.maxConcurrent ?? 0} running{waitingCount ? ` · ${waitingCount} needs you` : ''}
+                    {queuedCount ? ` · ${queuedCount} queued` : ''}
                   </span>
                   <span className="status">
                     {board.fetchedAt ? `Synced ${new Date(board.fetchedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'Not synced yet'}
@@ -431,6 +454,9 @@ export default function App(): JSX.Element {
                               title={going ? 'Already running. Click to open its log.' : `Run ${s.name}`}
                               onClick={() => (going ? (setStartMenu(false), setLogRunId(going.id)) : void startGlobal(s.name))}
                             >
+                              <span className="ico">
+                                <ActionIcon name={s.icon} />
+                              </span>
                               <span className="lbl">{setLabel(s)}</span>
                               {going && <span className="hint">running</span>}
                             </button>
@@ -515,7 +541,7 @@ export default function App(): JSX.Element {
             <RunsView
               runs={activeRuns}
               title="Running agents"
-              note={`${runningCount} running · ${queuedCount} queued · max ${settings?.maxConcurrent ?? 0} local`}
+              note={`${runningCount} running${waitingCount ? ` · ${waitingCount} waiting for you` : ''} · ${queuedCount} queued · max ${settings?.maxConcurrent ?? 0} local`}
               empty="Nothing running right now."
               live
               allRuns={runs}
@@ -587,6 +613,7 @@ export default function App(): JSX.Element {
         )}
       </div>
       <UpdateBanner running={runningCount} />
+      {asking && <AskAgentDialog issue={asking.issue} onSend={(p) => asking.done(p)} onCancel={() => asking.done(null)} />}
     </div>
   )
 }

@@ -1,4 +1,5 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
+import { ActionIcon, IconPicker } from './ActionIcon'
 import SaveStatus from './SaveStatus'
 import { CLAUDE_RUN_FLAGS, DEFAULT_CLAUDE_COMMAND, DEFAULT_FAILURE_LABEL, DEFAULT_FAILURE_RETRIES, FINISH_RUN_EXIT_CODE, setLabel, type LinearState, type OnFailure, type SaveConflict, type Settings, type StepDef, type StepSet, type StepsFile, type WorktreeMode } from '../../../shared/types'
 import { groupSteps } from '../util'
@@ -363,6 +364,9 @@ export default function StepsView({ settings, states }: Props): JSX.Element {
           {sets.map((s, i) => (
             <button key={i} type="button" className={`action-item${i === selected ? ' active' : ''}`} aria-current={i === selected ? 'true' : undefined} onClick={() => setSelected(i)}>
               <span className="action-item-top">
+                <span className="action-item-icon">
+                  <ActionIcon name={s.icon} />
+                </span>
                 <span className="action-item-name">{s.name || 'Untitled'}</span>
                 {s.global && <span className="global-tag">Global</span>}
                 <span className="action-item-steps">{stepCount(s.steps.length)}</span>
@@ -469,6 +473,10 @@ export default function StepsView({ settings, states }: Props): JSX.Element {
                       </span>
                     )}
                   </label>
+                  <div className="a-field">
+                    <span>Icon</span>
+                    <IconPicker value={current.icon} onChange={(icon) => change((s) => (s.icon = icon))} />
+                  </div>
                   {!current.global && (
                     <label className="a-field">
                       <span>Worktree</span>

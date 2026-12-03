@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
+import { ActionNameIcon } from './ActionIcon'
 import { isActiveRun, type Run, type RunStatus } from '../../../shared/types'
 import { duration, runColor, runLabel } from '../util'
 import { useWide } from '../useWide'
@@ -115,6 +116,7 @@ export default function RunsView({
   const actionTag = (r: Run): JSX.Element => (
     <span className="rh-action">
       <span className="dot" style={{ background: colorOf(r.stepsName) }} aria-hidden="true" />
+      <ActionNameIcon name={r.stepsName} />
       <span className="rh-action-name">{r.stepsName}</span>
     </span>
   )
@@ -311,6 +313,7 @@ export default function RunsView({
                               onClick={() => setSelectedId(r.id)}
                             >
                               <span className="dot" style={{ background: colorOf(r.stepsName) }} aria-hidden="true" />
+                              <ActionNameIcon name={r.stepsName} />
                               {r.stepsName}
                               <span className="rh-chip-dur">{r.startedAt ? duration(r.startedAt, r.endedAt) : runLabel[r.status]}</span>
                               {r.status !== 'done' && <span className="sr-only">, {runLabel[r.status]}</span>}
@@ -350,7 +353,8 @@ export default function RunsView({
                 <div className="fact">
                   <div className="fact-k">Action</div>
                   <div className="fact-v">
-                    <span className="dot" style={{ background: colorOf(selected.stepsName) }} aria-hidden="true" /> {selected.stepsName}
+                    <span className="dot" style={{ background: colorOf(selected.stepsName) }} aria-hidden="true" /> <ActionNameIcon name={selected.stepsName} />
+                    {selected.stepsName}
                   </div>
                 </div>
                 <div className="fact">
@@ -403,7 +407,10 @@ export default function RunsView({
                       <li key={r.id}>
                         <button type="button" className={`run-item${r.id === selected.id ? ' latest' : ''}`} aria-current={r.id === selected.id ? 'true' : undefined} onClick={() => setSelectedId(r.id)}>
                           <span className="dot" style={{ background: runColor[r.status] }} aria-hidden="true" />
-                          <span className="run-item-name">{r.stepsName}</span>
+                          <span className="run-item-name">
+                            <ActionNameIcon name={r.stepsName} />
+                            {r.stepsName}
+                          </span>
                           <span className="run-item-state">{runLabel[r.status]}</span>
                           <span className="run-item-dur">{r.startedAt ? duration(r.startedAt, r.endedAt) : ''}</span>
                         </button>

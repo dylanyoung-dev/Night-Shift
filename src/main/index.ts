@@ -3,7 +3,7 @@ import { hostname } from 'os'
 import { basename, dirname, join } from 'path'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'fs'
 import type { BoardData, HostMachineSettings, ImportGroupKey, IssueUpdate, LinearIssue, LinearState, PrDraftComment, RemoteTarget, Run, SaveConflict, Settings, SettingsUpdate, SharedSettings, StepSet, StepsFile } from '../shared/types'
-import { globalRunKey, isActiveRun } from '../shared/types'
+import { ASK_AGENT_ACTION, CLAUDE_RUN_FLAGS, globalRunKey, isActiveRun } from '../shared/types'
 import { getGithubToken, getLinearKey, getSettings, migrateLooseSecrets, updateSettings } from './settings'
 import { addComment, addLabelByName, fetchIssue, fetchIssues, fetchStates, fetchTeamMeta, moveIssue, removeLabelByName, updateIssue, fetchIssueDetail, fetchIssueRelations, fetchLinearImage, fetchIssueStates, editIssueText, currentDocument, sameText, editDocument, uploadToLinear, attachToIssue } from './linear'
 import { globalSet, loadSteps, parseSteps, saveSteps, setForState, setsForState, starterSteps, stepsFilePath, stringifySteps } from './steps'
@@ -307,7 +307,17 @@ function saveStepsHere(sets: StepSet[], revs: Record<string, string> | undefined
   return { ...res, revs: actionRevs(res.sets) }
 }
 
-async function startRunHere(issueId: string, setName?: string): Promise<Run | { error: string }> {
+// The built-in Ask agent action: one Claude step with your prompt, in any state. It works in the
+// ticket's worktree when there is one (otherwise the repo), and you can reply to it like any run.
+function askAgent(issue: LinearIssue, prompt?: string): Run | { error: string } {
+  const text = (prompt ?? '').trim()
+  if (!text) return { error: 'Type what the agent should do first.' }
+  const full = `You're working on Linear ticket ${issue.identifier}: ${issue.title}\n\n${text}`
+  const run = `claude -p "${full.replace(/["\\]/g, '\\$&')}" ${CLAUDE_RUN_FLAGS}`
+  return runner.start(issue, { name: ASK_AGENT_ACTION, states: [], steps: [{ name: ASK_AGENT_ACTION, type: 'claude', run, onFail: 'stop' }] })
+}
+
+async function startRunHere(issueId: string, setName?: string, prompt?: string): Promise<Run | { error: string }> {
   const s = getSettings()
   if (!s.repoPath) return { error: 'Set the repo path in Settings first.' }
   let issue: LinearIssue | undefined = board.issues.find((i) => i.id === issueId)
@@ -318,6 +328,7 @@ async function startRunHere(issueId: string, setName?: string): Promise<Run | { 
   }
   if (!issue) return { error: 'That ticket was not found in Linear.' }
   if (runner.isBusy(issue.id)) return { error: `${issue.identifier} already has a run going.` }
+  if (setName === ASK_AGENT_ACTION) return askAgent(issue, prompt)
   const steps = loadSteps(s.repoPath)
   let sets = setsForState(steps, issue.stateName)
   // The board's copy may be behind: the ticket was just moved (here, or on a remote, while this
@@ -456,7 +467,7 @@ const ops: HostOps = {
       return ''
     }
   },
-  startRun: (issueId, setName) => startRunHere(issueId, setName),
+  startRun: (issueId, setName, _by, prompt) => startRunHere(issueId, setName, prompt),
   startGlobal: (name) => startGlobalHere(name),
   stop: (id) => runner.stop(id),
   reply: (id, text) => runner.reply(id, text),
@@ -708,6 +719,7 @@ function registerIpc(): void {
     const s = updateSettings(u)
     applyTheme()
     applyMcp()
+    if (s.maxConcurrent !== before.maxConcurrent) runner.limitChanged()
     const modeChanged = s.mode !== before.mode || s.remote.host !== before.remote.host || s.remote.port !== before.remote.port
     if (modeChanged) {
       log.info(s.mode === 'remote' ? `remote mode: using ${s.remote.host}:${s.remote.port}` : 'remote mode off: this machine runs its own agents')
@@ -797,6 +809,7 @@ function registerIpc(): void {
       const current = getSettings()
       const { update, notes } = combineGroups(readImportGroups(pendingImport, current), keys, current)
       const settings = updateSettings(update)
+      runner.limitChanged()
       pendingImport = null
       schedulePolling()
       void refreshBoard()
@@ -1036,8 +1049,8 @@ function registerIpc(): void {
     const r = await viaHost<Run[]>('GET', '/runs')
     return Array.isArray(r) ? r : []
   })
-  ipcMain.handle('runs:start', (_e, issueId: string, setName?: string) =>
-    remoteMode() ? viaHost('POST', '/runs', { issueId, setName }) : startRunHere(issueId, setName)
+  ipcMain.handle('runs:start', (_e, issueId: string, setName?: string, prompt?: string) =>
+    remoteMode() ? viaHost('POST', '/runs', { issueId, setName, prompt }) : startRunHere(issueId, setName, prompt)
   )
   // A global action from the Run menu: no ticket, runs from the base branch.
   ipcMain.handle('runs:startGlobal', (_e, name: string) => (remoteMode() ? viaHost('POST', '/runs/global', { name }) : startGlobalHere(name)))

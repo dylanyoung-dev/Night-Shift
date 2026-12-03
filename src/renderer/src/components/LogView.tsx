@@ -1,4 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ActionNameIcon } from './ActionIcon'
+import ActionMenu from './ActionMenu'
 import { isActiveRun, type LinearIssue, type Run, type RunStep, type StepChoice } from '../../../shared/types'
 import Composer, { composerShown } from './Composer'
 import LogText from './LogText'
@@ -316,6 +318,7 @@ export default function LogView({ run, issue, onClose, onStop, onOpenBoard, acti
               <span aria-hidden="true">/</span>
               <span className="rd-crumb-action">
                 <span className="dot" style={{ background: 'var(--accent)' }} aria-hidden="true" />
+                <ActionNameIcon name={run.stepsName} />
                 {run.stepsName}
               </span>
               {run.startedBy && <span>· by {run.startedBy}</span>}
@@ -573,11 +576,7 @@ export default function LogView({ run, issue, onClose, onStop, onOpenBoard, acti
                       For {issue.identifier} in {issue.stateName}.
                     </p>
                     <div className="row-actions">
-                      {actions.map((a, i) => (
-                        <button key={a.name} className={`btn small${i === 0 ? ' primary' : ''}`} type="button" title={`Run "${a.name}" for ${issue.identifier}`} onClick={() => onAction(a.name)}>
-                          {a.label}
-                        </button>
-                      ))}
+                      <ActionMenu actions={actions} small up={false} title={`Actions for ${issue.identifier}`} onPick={onAction} />
                     </div>
                   </>
                 )}

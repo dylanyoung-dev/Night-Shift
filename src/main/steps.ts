@@ -1,4 +1,5 @@
 import { app } from 'electron'
+import { ACTION_ICONS, DEFAULT_ACTION_ICON } from '../shared/actionIcons'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import YAML from 'yaml'
@@ -76,11 +77,13 @@ function normalizeOnFailure(raw: unknown): OnFailure | undefined {
 
 function normalizeSet(raw: Raw, fallbackName: string, states: string[]): StepSet {
   const label = typeof raw.label === 'string' && raw.label.trim() ? raw.label.trim() : undefined
+  const icon = typeof raw.icon === 'string' && ACTION_ICONS[raw.icon.trim()] && raw.icon.trim() !== DEFAULT_ACTION_ICON ? raw.icon.trim() : undefined
   const global = raw.global === true
   const onFailure = global ? undefined : normalizeOnFailure(raw.onFailure) // no ticket to send back
   return {
     name: String(raw.name ?? fallbackName).trim() || fallbackName,
     ...(label ? { label } : {}),
+    ...(icon ? { icon } : {}),
     ...(global ? { global: true } : {}),
     states: global ? [] : states,
     worktree: global ? undefined : normalizeWorktree(raw.worktree), // global: always its own checkout of the base branch
@@ -206,6 +209,7 @@ export function stringifySteps(sets: StepSet[]): string {
     sets: sets.map((set) => {
       const out: Raw = { name: set.name.trim() }
       if (set.label?.trim() && set.label.trim() !== set.name.trim()) out.label = set.label.trim()
+      if (set.icon && ACTION_ICONS[set.icon] && set.icon !== DEFAULT_ACTION_ICON) out.icon = set.icon
       if (set.global) out.global = true
       else out.states = set.states
       if (set.worktree?.mode || set.worktree?.path) {

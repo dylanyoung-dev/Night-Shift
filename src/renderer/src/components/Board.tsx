@@ -1,7 +1,8 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
+import { ActionNameIcon } from './ActionIcon'
 import { groupLabel, shortLabel } from '../filters'
 import type { SortKey } from '../boardViews'
-import { DEFAULT_FAILURE_LABEL, isActiveRun, type BoardData, type ColumnSettings, type IssueRelation, type IssueUpdate, type LinearIssue, type LinearLabel, type LinearState, type Run, type StepChoice } from '../../../shared/types'
+import { ASK_AGENT_ACTION, DEFAULT_FAILURE_LABEL, isActiveRun, type BoardData, type ColumnSettings, type IssueRelation, type IssueUpdate, type LinearIssue, type LinearLabel, type LinearState, type Run, type StepChoice } from '../../../shared/types'
 import IssueMenu, { type MenuMode } from './IssueMenu'
 import ColumnMenu from './ColumnMenu'
 import { duration, runColor, runLabel } from '../util'
@@ -393,7 +394,10 @@ function Card({
           <div className="agent-head">
             <span className="dot" style={{ background: runColor[run.status] }} aria-hidden="true" />
             <span className="agent-status">{runLabel[run.status]}</span>
-            <span className="agent-name">· {run.stepsName}</span>
+            <span className="agent-name">
+              · <ActionNameIcon name={run.stepsName} />
+              {run.stepsName}
+            </span>
             <span className="spacer" />
             {run.startedAt && <span className="agent-dur">{duration(run.startedAt, run.endedAt)}</span>}
           </div>
@@ -444,7 +448,8 @@ function Card({
               <button type="button" className="run-row" title={`Open the log of ${r.stepsName} (${runLabel[r.status]})`} onClick={stop(() => onOpenLog(r.id))}>
                 <span className="dot" style={{ background: runColor[r.status] }} aria-hidden="true" />
                 <span className="what">
-                  {runLabel[r.status]} · {r.stepsName}
+                  {runLabel[r.status]} · <ActionNameIcon name={r.stepsName} />
+                  {r.stepsName}
                 </span>
                 <span className="when">
                   {r.startedAt ? `${duration(r.startedAt, r.endedAt)} · ` : ''}
@@ -680,7 +685,7 @@ export default function Board({ board, latestRun, runsByIssue, onReorderColumns,
 
   function head(state: LinearState, issues: LinearIssue[]): JSX.Element {
     const points = issues.reduce((sum, i) => sum + (i.estimate ?? 0), 0)
-    const sets = setsFor(state.name)
+    const sets = setsFor(state.name).filter((s) => s.name !== ASK_AGENT_ACTION) // the configured ones
     return (
       <div
         className="colhead"

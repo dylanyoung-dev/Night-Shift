@@ -40,6 +40,10 @@ interface Active {
   stdin?: Writable // open while a Claude step runs as a session
   stopRequested?: boolean
   reply?: { rs: RunStep; src: RunStep; msg: string } // a reply to an ended run, waiting for a free slot
+  // A run that was waiting for you and is ready to carry on, queued for a free slot (it gave its
+  // slot up while it waited). Called when one frees up.
+  resume?: () => void
+  pending?: { msgs: string[]; finish: boolean } // your replies (and finish) held until then
 }
 
 // One message into a Claude session (stream-json input).
@@ -76,9 +80,9 @@ export class Runner {
     const msg = text.trim()
     if (!msg) return { error: 'Type a message first.' }
     if (!a?.stdin || a.stdin.destroyed) return { error: "This step isn't taking messages. Only Claude steps can, while they run." }
-    a.stdin.write(userMessage(msg))
     this.log(a.run, `\n▶ You: ${msg.split('\n').join('\n  ')}\n`)
-    if (a.run.status === 'waiting') this.resume(a, 'Sent')
+    if (a.run.status === 'waiting' || a.pending) this.carryOn(a, { msg })
+    else a.stdin.write(userMessage(msg))
     return { ok: true }
   }
 
@@ -87,8 +91,8 @@ export class Runner {
     const a = this.active.get(runId)
     if (!a?.stdin || a.stdin.destroyed) return { error: "This step isn't a running Claude step." }
     this.log(a.run, '\nYou finished this step.\n')
-    a.stdin.end()
-    if (a.run.status === 'waiting') this.resume(a, 'Finished')
+    if (a.run.status === 'waiting' || a.pending) this.carryOn(a, { finish: true })
+    else a.stdin.end()
     return { ok: true }
   }
 
@@ -128,10 +132,10 @@ export class Runner {
     // A reply starts a Claude session like any run, so it counts toward the limit: with every slot
     // taken it waits in the queue (behind runs already waiting) and starts when one ends.
     const max = this.deps.getMaxConcurrent()
-    if (this.active.size >= max || this.queue.length) {
+    if (this.busy() >= max || this.queue.length) {
       run.status = 'queued'
       this.queue.push(a)
-      this.log(run, `\n▸ Reply queued: ${this.active.size} of ${max} runs are going. It starts when one ends.\n▶ You: ${msg.split('\n').join('\n  ')}\n`)
+      this.log(run, `\n▸ Reply queued: ${this.busy()} of ${max} runs are going. It starts when one ends.\n▶ You: ${msg.split('\n').join('\n  ')}\n`)
       this.changed()
       this.pump()
       return { ok: true }
@@ -184,6 +188,47 @@ export class Runner {
     a.run.waiting = null
     const rs = a.run.steps[a.run.currentStep]
     if (rs?.status === 'waiting') rs.status = 'running'
+    this.changed()
+  }
+
+  // Runs actually working. A run waiting for you doesn't count: it gives its slot up until you answer.
+  private busy(): number {
+    let n = 0
+    for (const a of this.active.values()) if (a.run.status === 'running') n++
+    return n
+  }
+
+  private hasRoom(): boolean {
+    return this.busy() < this.deps.getMaxConcurrent() && !this.queue.length
+  }
+
+  // You answered (or finished) a run that was waiting: carry on now if there's a free slot, otherwise
+  // queue it. Claude only gets the message once it has a slot, so it can't start working early.
+  private carryOn(a: Active, what: { msg?: string; finish?: boolean }): void {
+    const p = (a.pending ??= { msgs: [], finish: false })
+    if (what.msg) p.msgs.push(what.msg)
+    if (what.finish) p.finish = true
+    if (a.resume) return // already queued; the new message goes along with it
+    this.whenRoom(a, () => {
+      const held = a.pending
+      a.pending = undefined
+      if (held && a.stdin && !a.stdin.destroyed) {
+        for (const m of held.msgs) a.stdin.write(userMessage(m))
+        if (held.finish) a.stdin.end()
+      }
+      this.resume(a, 'Sent')
+    })
+  }
+
+  // Calls go now if a slot is free, otherwise marks the run queued and calls it when one frees up.
+  private whenRoom(a: Active, go: () => void): void {
+    if (this.hasRoom()) return go()
+    const max = this.deps.getMaxConcurrent()
+    a.resume = go
+    a.run.status = 'queued'
+    a.run.waiting = null
+    this.queue.push(a)
+    this.log(a.run, `\n▸ Queued: ${this.busy()} of ${max} runs are going. It carries on when one ends.\n`)
     this.changed()
   }
 
@@ -263,7 +308,12 @@ export class Runner {
 
   stop(runId: string): void {
     const queued = this.queue.findIndex((a) => a.run.id === runId)
-    if (queued >= 0) {
+    if (queued >= 0 && this.queue[queued].resume) {
+      // Its process is still open (it was waiting for you): drop it from the queue, then stop it below.
+      const [q] = this.queue.splice(queued, 1)
+      q.resume = undefined
+      q.pending = undefined
+    } else if (queued >= 0) {
       const [a] = this.queue.splice(queued, 1)
       if (a.reply) {
         a.reply.rs.status = 'skipped'
@@ -281,9 +331,21 @@ export class Runner {
     if (a.child?.pid) killTree(a.child.pid)
   }
 
+  // The run limit changed: start queued runs if there's room now. Lowering it never stops a run;
+  // the ones over the new limit carry on, and nothing new starts until the count drops below it.
+  limitChanged(): void {
+    this.pump()
+  }
+
   private pump(): void {
-    while (this.active.size < this.deps.getMaxConcurrent() && this.queue.length) {
+    while (this.busy() < this.deps.getMaxConcurrent() && this.queue.length) {
       const a = this.queue.shift()!
+      if (a.resume) {
+        const go = a.resume
+        a.resume = undefined
+        go()
+        continue
+      }
       if (a.reply) {
         this.launchReply(a)
         continue
@@ -513,6 +575,7 @@ export class Runner {
         this.log(a.run, `\n⏸ Needs you: ${reason}\n  Reply below, or finish the step to carry on.\n`)
         this.changed()
         this.deps.onWaiting(a.run)
+        this.pump() // its slot is free while it waits
       }
       // Claude steps: turn stream-json events into readable lines, and keep the raw events too.
       const fmt = claude ? new ClaudeStreamFormatter(cwd, undefined, (t) => this.deps.onTicketsChanged?.(a.run, t)) : null
@@ -554,20 +617,34 @@ export class Runner {
         this.deps.onTicketsChanged?.(a.run)
         a.child = undefined
         a.stdin = undefined
-        if (a.run.interactive || a.run.status === 'waiting') {
+        // Ended while waiting for you (or queued after you answered): it holds no slot, so it waits
+        // for one before going on to the next step.
+        const slotless = a.run.status === 'waiting' || a.run.status === 'queued'
+        if (a.resume) {
+          const i = this.queue.indexOf(a)
+          if (i >= 0) this.queue.splice(i, 1)
+          a.resume = undefined
+        }
+        a.pending = undefined
+        if (a.run.interactive) {
           a.run.interactive = false
-          if (a.run.status === 'waiting') {
-            a.run.status = 'running'
-            a.run.waiting = null
-          }
           this.changed()
         }
-        if (bgStopped && !a.stopRequested) {
-          // Claude exits 0 here, but its background agents were killed mid-task: don't call it done.
-          this.log(a.run, '\n✗ Claude stopped its background agents before they finished, so this step is incomplete. Run it again to pick up where it left off.\n')
-          return resolve(code || 1)
+        const finish = (): void => {
+          if (bgStopped && !a.stopRequested) {
+            // Claude exits 0 here, but its background agents were killed mid-task: don't call it done.
+            this.log(a.run, '\n✗ Claude stopped its background agents before they finished, so this step is incomplete. Run it again to pick up where it left off.\n')
+            return resolve(code || 1)
+          }
+          resolve(code ?? 1)
         }
-        resolve(code ?? 1)
+        if (slotless && !a.stopRequested)
+          return this.whenRoom(a, () => {
+            this.resume(a, 'Ended')
+            finish()
+          })
+        if (slotless) this.resume(a, 'Stopped')
+        finish()
       })
     })
   }

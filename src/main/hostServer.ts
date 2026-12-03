@@ -26,7 +26,7 @@ export interface HostOps {
   runs(): Run[]
   readLog(runId: string): string | null
   readEvents(runId: string): string | null
-  startRun(issueId: string, setName: string | undefined, by: string): Promise<Result<Run>>
+  startRun(issueId: string, setName: string | undefined, by: string, prompt?: string): Promise<Result<Run>>
   startGlobal(name: string, by: string): Result<Run>
   stop(runId: string): void
   reply(runId: string, text: string): Result<{ ok: true }>
@@ -321,8 +321,8 @@ export class HostServer {
     if (m === 'POST' && autoMatch) return reply(await ops.runAutomationNow(autoMatch[1]))
     if (m === 'GET' && path === '/v1/runs') return send(200, ops.runs())
     if (m === 'POST' && path === '/v1/runs') {
-      const b = (await readJson(req)) as { issueId?: string; setName?: string }
-      return reply(await ops.startRun(String(b.issueId ?? ''), b.setName ? String(b.setName) : undefined, who.device))
+      const b = (await readJson(req)) as { issueId?: string; setName?: string; prompt?: string }
+      return reply(await ops.startRun(String(b.issueId ?? ''), b.setName ? String(b.setName) : undefined, who.device, b.prompt ? String(b.prompt) : undefined))
     }
     if (m === 'POST' && path === '/v1/runs/global') {
       const b = (await readJson(req)) as { name?: string }
