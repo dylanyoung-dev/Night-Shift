@@ -189,7 +189,7 @@ const HEADER = `# Night Shift actions, kept with the app's own data (not in the 
 # Each entry under "sets:" is an action: a named list of steps for tickets in any of its states,
 # shown in their cards' Actions menu (label). A state can have several actions, each with its own label.
 #
-# Variables: $TICKET (IGN-644) $ID (ign-644) $BRANCH $BASE $WORKTREE $REPO $WORKTREE_MODE
+# Variables: $TICKET (IGN-644) $ID (ign-644) $BRANCH $BASE $WORKTREE $REPO $WORKTREE_MODE $RUN_DIR
 #   (also set as environment variables NS_TICKET, NS_ID, ...)
 # Actions only say what runs. To start runs on their own, use the Automations page.
 # global: true  makes an action global: no states or ticket. It runs from a fresh checkout of
@@ -197,6 +197,8 @@ const HEADER = `# Night Shift actions, kept with the app's own data (not in the 
 # worktree (optional, per action): mode: nightshift | agent, path: "D:/worktrees/$ID"  (overrides Settings)
 # step type: script | claude | linear     onFail: stop | continue
 # A script step that exits with code 78 ($NS_FINISH_CODE) ends the run as done and skips the rest.
+# $RUN_DIR is the run's own folder. A file a step writes at $RUN_DIR/agent-context.md is added to the
+#   prompt of each later Claude step in the run (up to 40 KB).
 # cwd: repo | worktree     only: nightshift | agent  (run the step only in that worktree mode)
 # In agent mode, steps that use $WORKTREE or cwd: worktree are skipped.
 # onFailure (optional, per action): when a run fails, label the ticket, comment, and send it back.

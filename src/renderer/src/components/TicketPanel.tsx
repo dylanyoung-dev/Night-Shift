@@ -6,12 +6,13 @@ import { Icon } from './Icons'
 import { Avatar, DocIcon, MilestoneIcon, PRIORITY_LABEL, PriorityIcon, StatusIcon } from './LinearIcons'
 import Markdown from './Markdown'
 import RunDetails, { type RunDetailsProps } from './RunPanel'
+import CostTab from './CostTab'
 import PrStrip from './PrStrip'
 import CodeReview from './CodeReview'
 import TextEditor, { hasDraft } from './TextEditor'
 import { refreshPrs } from '../prStatus'
 
-// 'run', 'ticket', 'review' (code review), 'spec' (the spec document, whichever it turns out to be) or a document id
+// 'run', 'ticket', 'cost', 'review' (code review), 'spec' (the spec document, whichever it turns out to be) or a document id
 export type PanelTab = string
 
 interface Props extends RunDetailsProps {
@@ -66,7 +67,7 @@ export default function TicketPanel(props: Props): JSX.Element {
   }, [tabRequest])
   // Another card: stay on the same kind of tab, but a document of the last ticket means "its spec".
   useEffect(() => {
-    setTab((t) => (t === 'run' || t === 'ticket' || t === 'review' ? t : 'spec'))
+    setTab((t) => (t === 'run' || t === 'ticket' || t === 'cost' || t === 'review' ? t : 'spec'))
   }, [issue?.id])
   // A ticket is "in a PR" while one of its pull requests is open (or a draft); merged or closed ones
   // have nothing left to review.
@@ -76,7 +77,8 @@ export default function TicketPanel(props: Props): JSX.Element {
     if (!inPr) setTab((t) => (t === 'review' ? 'run' : t))
   }, [inPr])
   const reviewing = !!issue && inPr && tab === 'review'
-  const linear = !!issue && tab !== 'run' && !reviewing
+  const costing = !!issue && tab === 'cost'
+  const linear = !!issue && tab !== 'run' && !costing && !reviewing
 
   const sig = issue ? JSON.stringify(issue) : ''
   // Details load only while a Linear tab is open (Ticket, a file). On the Run tab the Files list uses
@@ -144,7 +146,7 @@ export default function TicketPanel(props: Props): JSX.Element {
       ? [{ id: 'spec', title: 'Spec' }]
       : []
   const doc = tab === 'spec' ? spec : docs.find((x) => x.id === tab)
-  const tabOn = (id: string): boolean => tab === id || (id !== 'run' && id !== 'ticket' && id !== 'review' && doc?.id === id) || (id === 'spec' && tab === 'spec')
+  const tabOn = (id: string): boolean => tab === id || (id !== 'run' && id !== 'ticket' && id !== 'cost' && id !== 'review' && doc?.id === id) || (id === 'spec' && tab === 'spec')
   const identifier = issue?.identifier ?? run?.identifier ?? ''
   const onFile = docTabs.some((x) => tabOn(x.id))
   const fileName = onFile ? (docTabs.find((x) => tabOn(x.id))?.title ?? '') : ''
@@ -250,6 +252,9 @@ export default function TicketPanel(props: Props): JSX.Element {
             <button type="button" role="tab" aria-selected={tab === 'ticket'} className={tab === 'ticket' ? 'on' : ''} onClick={() => setTab('ticket')}>
               Ticket
             </button>
+            <button type="button" role="tab" aria-selected={tab === 'cost'} className={tab === 'cost' ? 'on' : ''} onClick={() => setTab('cost')} title="What the agents' runs on this ticket cost">
+              Cost
+            </button>
             {docTabs.length > 0 && (
               <button
                 ref={filesBtn}
@@ -339,7 +344,8 @@ export default function TicketPanel(props: Props): JSX.Element {
         {issue && <PrStrip prs={issue.pullRequests} openUrl={onOpenLinear} />}
       </div>
 
-      {!linear && !reviewing && <RunDetails {...props} />}
+      {!linear && !reviewing && !costing && <RunDetails {...props} />}
+      {costing && issue && <CostTab issueId={issue.id} runs={props.history?.length ? props.history : run ? [run] : []} />}
 
       {reviewing && issue && (
         <div className="glimpse-body cr-panel" role="tabpanel">

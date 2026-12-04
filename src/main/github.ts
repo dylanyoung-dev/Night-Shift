@@ -39,8 +39,8 @@ const FIELDS_FULL = 'number url state isDraft mergeable mergeStateStatus reviewD
 const FIELDS_MIN = 'number url state isDraft mergeable headRefName baseRefName headRefOid'
 const CHECK_FIELDS = `commits(last: 1) { nodes { commit { statusCheckRollup { contexts(first: 100) { nodes {
     __typename
-    ... on CheckRun { name status conclusion detailsUrl }
-    ... on StatusContext { context state targetUrl }
+    ... on CheckRun { name status conclusion detailsUrl startedAt }
+    ... on StatusContext { context state targetUrl createdAt }
   } } } } } }`
 
 interface RawPr {
@@ -64,7 +64,15 @@ interface RawRepo {
   pullRequest: RawPr | null
 }
 
-function checkOf(n: Record<string, string | null>): PrCheck {
+// A check as found, before uniqueChecks: a job (check run) or a commit status.
+type FoundCheck = PrCheck & { kind: 'job' | 'status' }
+
+const timeOf = (s: string | null | undefined): number | undefined => {
+  const t = s ? Date.parse(s) : NaN
+  return Number.isFinite(t) ? t : undefined
+}
+
+function checkOf(n: Record<string, string | null>): FoundCheck {
   if (n.__typename === 'CheckRun') {
     const c = (n.conclusion ?? '').toUpperCase()
     const state: PrCheck['state'] =
@@ -75,10 +83,29 @@ function checkOf(n: Record<string, string | null>): PrCheck {
           : c === 'SKIPPED'
             ? 'skipped'
             : 'failure' // FAILURE, TIMED_OUT, CANCELLED, ACTION_REQUIRED, STARTUP_FAILURE, STALE
-    return { name: n.name ?? 'check', state, url: n.detailsUrl ?? null }
+    return { name: n.name ?? 'check', state, url: n.detailsUrl ?? null, startedAt: timeOf(n.startedAt), kind: 'job' }
   }
   const s = (n.state ?? '').toUpperCase()
-  return { name: n.context ?? 'status', state: s === 'SUCCESS' ? 'success' : s === 'PENDING' || s === 'EXPECTED' ? 'pending' : 'failure', url: n.targetUrl ?? null }
+  return { name: n.context ?? 'status', state: s === 'SUCCESS' ? 'success' : s === 'PENDING' || s === 'EXPECTED' ? 'pending' : 'failure', url: n.targetUrl ?? null, startedAt: timeOf(n.createdAt), kind: 'status' }
+}
+
+const runIdOf = (url: string | null): string | null => /^https:\/\/github\.com\/[^/]+\/[^/]+\/actions\/runs\/(\d+)/.exec(url ?? '')?.[1] ?? null
+
+// Each of the pull request's checks once. Workflows often post a commit status of their own that links
+// back to their run ("ci finished" and the like); the run's jobs are already listed, so that status
+// is a copy and is left out. Two checks with the same name are one check reported twice (a workflow
+// that ran again on the same commit); the first, which is the newest, is kept.
+function uniqueChecks(items: FoundCheck[]): PrCheck[] {
+  const runs = new Set(items.filter((c) => c.kind === 'job').map((c) => runIdOf(c.url)).filter(Boolean))
+  const seen = new Set<string>()
+  const out: PrCheck[] = []
+  for (const { kind, ...c } of items) {
+    if (kind === 'status' && runs.has(runIdOf(c.url))) continue
+    if (seen.has(c.name)) continue
+    seen.add(c.name)
+    out.push(c)
+  }
+  return out
 }
 
 function statusOf(repo: RawRepo, p: RawPr, items: PrCheck[]): PrStatus {
@@ -142,9 +169,9 @@ async function gql<T>(token: string | null, batch: Wanted[], body: (w: Wanted) =
 // Checks for one commit through the REST API: the fallback when GraphQL won't give them. Fine-grained
 // tokens can't read check runs at all, so GitHub Actions jobs (Actions: Read) stand in for them, plus
 // commit statuses (Commit statuses: Read) from services like Vercel.
-async function restChecks(token: string | null, w: Wanted, sha: string): Promise<PrCheck[]> {
+async function restChecks(token: string | null, w: Wanted, sha: string): Promise<FoundCheck[]> {
   const repo = `/repos/${encodeURIComponent(w.owner)}/${encodeURIComponent(w.name)}`
-  const items: PrCheck[] = []
+  const items: FoundCheck[] = []
   // Fine-grained tokens can't be given Checks access, so GitHub refuses check runs with a 403. Ask once,
   // then go straight to the Actions and commit status routes (until the token changes or the app restarts).
   const runs = checkRunsRefused
@@ -156,20 +183,28 @@ async function restChecks(token: string | null, w: Wanted, sha: string): Promise
         }
         return null
       })) as { check_runs?: Record<string, string | null>[] } | null)
-  for (const c of runs?.check_runs ?? []) items.push(checkOf({ __typename: 'CheckRun', name: c.name, status: (c.status ?? '').toUpperCase(), conclusion: (c.conclusion ?? '').toUpperCase(), detailsUrl: c.details_url ?? c.html_url }))
+  for (const c of runs?.check_runs ?? []) items.push(checkOf({ __typename: 'CheckRun', name: c.name, status: (c.status ?? '').toUpperCase(), conclusion: (c.conclusion ?? '').toUpperCase(), detailsUrl: c.details_url ?? c.html_url, startedAt: c.started_at }))
   let via = `check runs ${items.length}`
   if (!items.length) {
-    const wf = (await api(token, 'GET', `${repo}/actions/runs?head_sha=${sha}&per_page=50`).catch(() => null)) as { workflow_runs?: { id: number; name: string; status: string; conclusion: string | null; html_url: string }[] } | null
+    const wf = (await api(token, 'GET', `${repo}/actions/runs?head_sha=${sha}&per_page=50`).catch(() => null)) as { workflow_runs?: { id: number; name: string; status: string; conclusion: string | null; html_url: string; run_started_at?: string | null }[] } | null
+    const found: { workflow: string; job: { name: string; status: string; conclusion: string | null; html_url: string; started_at?: string | null } }[] = []
     for (const run of wf?.workflow_runs ?? []) {
-      const jobs = (await api(token, 'GET', `${repo}/actions/runs/${run.id}/jobs?per_page=100`).catch(() => null)) as { jobs?: { name: string; status: string; conclusion: string | null; html_url: string }[] } | null
-      const list = jobs?.jobs?.length ? jobs.jobs : [run]
-      for (const j of list) items.push(checkOf({ __typename: 'CheckRun', name: j.name, status: j.status.toUpperCase(), conclusion: (j.conclusion ?? '').toUpperCase(), detailsUrl: j.html_url }))
+      const jobs = (await api(token, 'GET', `${repo}/actions/runs/${run.id}/jobs?per_page=100`).catch(() => null)) as { jobs?: { name: string; status: string; conclusion: string | null; html_url: string; started_at?: string | null }[] } | null
+      for (const job of jobs?.jobs?.length ? jobs.jobs : [{ ...run, started_at: run.run_started_at }]) found.push({ workflow: run.name, job })
+    }
+    // Different workflows can have jobs with the same name ("Build, lint, typecheck, test"); those are
+    // named "Workflow / job", as GitHub does, so they aren't taken for one check reported twice.
+    const workflowsOf = new Map<string, Set<string>>()
+    for (const f of found) workflowsOf.set(f.job.name, (workflowsOf.get(f.job.name) ?? new Set()).add(f.workflow))
+    for (const { workflow, job: j } of found) {
+      const name = (workflowsOf.get(j.name)?.size ?? 0) > 1 ? `${workflow} / ${j.name}` : j.name
+      items.push(checkOf({ __typename: 'CheckRun', name, status: j.status.toUpperCase(), conclusion: (j.conclusion ?? '').toUpperCase(), detailsUrl: j.html_url, startedAt: j.started_at ?? null }))
     }
     via += `, actions ${items.length}`
   }
   const before = items.length
   const st = (await api(token, 'GET', `${repo}/commits/${sha}/status`).catch(() => null)) as { statuses?: Record<string, string | null>[] } | null
-  for (const c of st?.statuses ?? []) items.push(checkOf({ __typename: 'StatusContext', context: c.context, state: (c.state ?? '').toUpperCase(), targetUrl: c.target_url }))
+  for (const c of st?.statuses ?? []) items.push(checkOf({ __typename: 'StatusContext', context: c.context, state: (c.state ?? '').toUpperCase(), targetUrl: c.target_url, createdAt: c.created_at }))
   log.info(`github: #${w.number} checks via REST: ${via}, statuses ${items.length - before}`)
   return items
 }
@@ -216,7 +251,7 @@ export async function fetchPrStatuses(token: string | null, urls: string[], refr
 
     // 2. Their checks, in a separate call; per pull request through REST if GraphQL refuses.
     const found = batch.filter((_w, j) => data[`p${j}`]?.pullRequest)
-    const checks = new Map<string, PrCheck[]>()
+    const checks = new Map<string, FoundCheck[]>()
     if (found.length) {
       const cr = graphqlChecksRefused ? ({} as GqlReply<{ pullRequest: RawPr | null }>) : await gql<{ pullRequest: RawPr | null }>(token, found, (w) => `pullRequest(number: ${w.number}) { ${CHECK_FIELDS} }`).catch((err: Error) => {
         log.warn(`github: checks query failed: ${err.message}`)
@@ -225,8 +260,10 @@ export async function fetchPrStatuses(token: string | null, urls: string[], refr
       // A fine-grained token is refused here every time; after the first no, go straight to REST.
       if (cr.errors?.some((e) => e.type === 'FORBIDDEN')) graphqlChecksRefused = true
       for (const [j, w] of found.entries()) {
-        const rollup = cr.data?.[`p${j}`]?.pullRequest?.commits?.nodes[0]?.commit.statusCheckRollup
-        if (rollup) checks.set(w.url, rollup.contexts.nodes.map(checkOf))
+        // GitHub answers in part when it refuses some checks: those come back as null. A list with
+        // gaps isn't the pull request's checks, so REST is asked instead.
+        const nodes = cr.data?.[`p${j}`]?.pullRequest?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes
+        if (nodes && nodes.every(Boolean)) checks.set(w.url, nodes.map((n) => checkOf(n)))
         else {
           const sha = data[`p${batch.indexOf(w)}`]?.pullRequest?.headRefOid
           checks.set(w.url, sha ? await restChecks(token, w, sha) : [])
@@ -237,7 +274,7 @@ export async function fetchPrStatuses(token: string | null, urls: string[], refr
     batch.forEach((w, j) => {
       const repo = data[`p${j}`]
       if (!repo?.pullRequest) return
-      const status = statusOf(repo, repo.pullRequest, checks.get(w.url) ?? [])
+      const status = statusOf(repo, repo.pullRequest, uniqueChecks(checks.get(w.url) ?? []))
       cache.set(w.url, { at: Date.now(), status })
       out[w.url] = status
     })
@@ -248,22 +285,39 @@ export async function fetchPrStatuses(token: string | null, urls: string[], refr
 
 // Merges with the repo's preferred method and deletes the branch on GitHub. The local branch and
 // worktree are left for the "Clean up worktrees" step, so an open editor or a running agent isn't disturbed.
-export async function mergePr(token: string | null, url: string): Promise<void> {
+// One merge per pull request at a time: asking again while one is going gets the same answer.
+const mergesGoing = new Map<string, Promise<void>>()
+
+export function mergePr(token: string | null, url: string): Promise<void> {
+  const going = mergesGoing.get(url)
+  if (going) return going
+  const p = doMerge(token, url).finally(() => mergesGoing.delete(url))
+  mergesGoing.set(url, p)
+  return p
+}
+
+async function doMerge(token: string | null, url: string): Promise<void> {
   const m = PR_URL.exec(url)
   if (!m) throw new Error('Not a GitHub pull request link.')
   const [, owner, name, number] = m
-  const got = await fetchPrStatuses(token, [url], true)
-  const [status] = Object.values(got.statuses)
-  if (!status) throw new Error(got.error ?? "Couldn't read that pull request from GitHub.")
-  if (status.state === 'merged') return
-  if (status.state !== 'open') throw new Error(status.state === 'draft' ? 'It is still a draft. Mark it ready for review first.' : 'It is closed.')
-  if (status.merge === 'conflicts') throw new Error('It has merge conflicts. Resolve them first.')
   const repo = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
-  await api(token, 'PUT', `${repo}/pulls/${number}/merge`, { merge_method: status.mergeMethod })
+  // Just the pull request and the repo's merge settings, not its checks, so the merge starts quickly.
+  type RestPr = { state?: string; merged?: boolean; draft?: boolean; mergeable?: boolean | null; head?: { ref?: string; repo?: { full_name?: string } | null } }
+  type RestRepo = { allow_squash_merge?: boolean; allow_merge_commit?: boolean }
+  const [pr, settings] = await Promise.all([
+    api(token, 'GET', `${repo}/pulls/${number}`) as Promise<RestPr>,
+    (api(token, 'GET', repo) as Promise<RestRepo>).catch(() => null)
+  ])
+  if (pr.merged) return
+  if (pr.state !== 'open') throw new Error('It is closed.')
+  if (pr.draft) throw new Error('It is still a draft. Mark it ready for review first.')
+  if (pr.mergeable === false) throw new Error('It has merge conflicts. Resolve them first.')
+  const known = cache.get(url)?.status.mergeMethod
+  const method = settings ? (settings.allow_squash_merge !== false ? 'squash' : settings.allow_merge_commit !== false ? 'merge' : 'rebase') : (known ?? 'squash')
+  await api(token, 'PUT', `${repo}/pulls/${number}/merge`, { merge_method: method })
   cache.delete(url)
   // Delete the branch, but only when it lives in this repo (not a fork) and isn't the base of anything.
-  const pr = (await api(token, 'GET', `${repo}/pulls/${number}`).catch(() => null)) as { head?: { ref?: string; repo?: { full_name?: string } | null } } | null
-  const head = pr?.head
+  const head = pr.head
   if (head?.ref && head.repo?.full_name?.toLowerCase() === `${owner}/${name}`.toLowerCase()) {
     await api(token, 'DELETE', `${repo}/git/refs/heads/${head.ref.split('/').map(encodeURIComponent).join('/')}`).catch(() => undefined)
   }

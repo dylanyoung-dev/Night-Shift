@@ -1,16 +1,18 @@
 import { app } from 'electron'
 import { createReadStream, existsSync, readdirSync, readFileSync, statSync, writeFileSync } from 'fs'
 import { homedir } from 'os'
-import { basename, join } from 'path'
+import { basename, dirname, join } from 'path'
 import { createInterface } from 'readline'
-import type { TokenCounts, UsageDay, UsageReport, UsageSlice } from '../shared/types'
+import type { TicketCost, TokenCounts, UsageDay, UsageReport, UsageSlice } from '../shared/types'
+import { costOf } from './pricing'
 
 // Claude Code usage, read from the session transcripts Claude Code writes on this machine
 // (~/.claude/projects/**/<session>.jsonl). Every assistant message carries its token usage.
 // Files are append-only, so each scan only reads the bytes added since the last one.
 
-// One message: [time ms, model index, input, output, cache write, cache read, dedupe key]
-type Rec = [number, number, number, number, number, number, string]
+// One message: [time ms, model index, input, output, cache write, cache read, dedupe key, the part of
+// the cache write kept for 1 hour (priced higher than 5-minute writes)]
+type Rec = [number, number, number, number, number, number, string, number]
 interface FileEntry {
   size: number
   mtimeMs: number
@@ -24,7 +26,7 @@ interface Cache {
   files: Record<string, FileEntry>
 }
 
-const VERSION = 1
+const VERSION = 2 // 2: records keep 1-hour cache writes apart
 const BLOCK_MS = 5 * 3600_000 // Claude plans meter usage in 5-hour windows
 const cacheFile = (): string => join(app.getPath('userData'), 'usage-cache.json')
 
@@ -86,7 +88,8 @@ function parseLine(line: string, entry: FileEntry): void {
     if (nums.every((n) => n === 0)) return
     let mi = entry.models.indexOf(msg.model)
     if (mi < 0) mi = entry.models.push(msg.model) - 1
-    entry.recs.push([t, mi, nums[0], nums[1], nums[2], nums[3], `${msg.id ?? ''}:${o.requestId ?? ''}`])
+    const write1h = Math.min(nums[2], Number(u.cache_creation?.ephemeral_1h_input_tokens) || 0)
+    entry.recs.push([t, mi, nums[0], nums[1], nums[2], nums[3], `${msg.id ?? ''}:${o.requestId ?? ''}`, write1h])
   } catch {
     /* odd line */
   }
@@ -197,6 +200,13 @@ function projectName(cwd: string, path: string): string {
   return basename(join(path, '..'))
 }
 
+// The Claude session a transcript belongs to: its file name, or for a sub-agent's transcript
+// (<session>/subagents/agent-<id>.jsonl) the session that started it.
+function sessionOf(path: string): string {
+  const dir = dirname(path)
+  return basename(dir) === 'subagents' ? basename(dirname(dir)) : basename(path, '.jsonl')
+}
+
 // nightShiftSessions: Claude session ids started by Night Shift runs, to show their share.
 export async function getUsage(days: number, nightShiftSessions: Set<string>, refresh = false): Promise<UsageReport> {
   await ensureScan(refresh)
@@ -209,7 +219,7 @@ export async function getUsage(days: number, nightShiftSessions: Set<string>, re
   const all: { r: Rec; model: string; project: string; ns: boolean }[] = []
   for (const [path, f] of Object.entries(c.files)) {
     const project = projectName(f.cwd, path)
-    const ns = nightShiftSessions.has(basename(path, '.jsonl'))
+    const ns = nightShiftSessions.has(sessionOf(path))
     for (const r of f.recs) {
       if (r[6] !== ':' && dedupe.has(r[6])) continue // resumed sessions repeat earlier messages
       dedupe.add(r[6])
@@ -288,12 +298,12 @@ export async function getUsage(days: number, nightShiftSessions: Set<string>, re
   }
 }
 
-// Token totals for the given Claude sessions (a transcript's file name is its session id).
+// Token totals for the given Claude sessions, sub-agents included.
 export async function sessionTotals(ids: Set<string>): Promise<Map<string, { tokens: number; output: number }>> {
   await ensureScan(false)
   const out = new Map<string, { tokens: number; output: number }>()
   for (const [path, f] of Object.entries(loadCache().files)) {
-    const id = basename(path, '.jsonl')
+    const id = sessionOf(path)
     if (!ids.has(id)) continue
     const t = out.get(id) ?? { tokens: 0, output: 0 }
     for (const r of f.recs) {
@@ -301,6 +311,55 @@ export async function sessionTotals(ids: Set<string>): Promise<Map<string, { tok
       t.output += r[3]
     }
     out.set(id, t)
+  }
+  return out
+}
+
+// Tokens and API-price cost for groups of Claude sessions (one group per run), sub-agents included.
+// A message repeated in a resumed session counts once, in the first group that has it.
+export async function sessionCosts(groups: { key: string; sessions: string[] }[]): Promise<{ byKey: Map<string, TicketCost['total']>; found: Set<string> }> {
+  await ensureScan(false)
+  const groupOf = new Map<string, string>()
+  for (const g of groups) for (const s of g.sessions) if (!groupOf.has(s)) groupOf.set(s, g.key)
+  const out = new Map<string, TicketCost['total']>()
+  for (const g of groups) out.set(g.key, { ...zero(), cost: 0, unpriced: 0, models: {} })
+  const seen = new Set<string>()
+  const found = new Set<string>()
+  for (const [path, f] of Object.entries(loadCache().files)) {
+    const session = sessionOf(path)
+    const key = groupOf.get(session)
+    if (!key) continue
+    found.add(session)
+    const t = out.get(key)!
+    for (const r of f.recs) {
+      if (r[6] !== ':' && seen.has(r[6])) continue
+      seen.add(r[6])
+      add(t, r)
+      const model = f.models[r[1]] ?? 'unknown'
+      const write1h = r[7] ?? 0
+      const cost = costOf(model, r[2], r[3], r[4] - write1h, write1h, r[5])
+      if (cost === null) t.unpriced += r[2] + r[3] + r[4] + r[5]
+      else {
+        t.cost += cost
+        t.models[model] = (t.models[model] ?? 0) + cost
+      }
+    }
+  }
+  return { byKey: out, found }
+}
+
+// Where the given sessions' transcripts are on this machine: the session's own file(s) and its
+// sub-agents' files.
+export async function transcriptPaths(ids: Set<string>): Promise<Map<string, { main: string[]; subagents: string[] }>> {
+  await ensureScan(false)
+  const out = new Map<string, { main: string[]; subagents: string[] }>()
+  for (const path of Object.keys(loadCache().files)) {
+    const id = sessionOf(path)
+    if (!ids.has(id)) continue
+    const e = out.get(id) ?? { main: [], subagents: [] }
+    if (basename(dirname(path)) === 'subagents') e.subagents.push(path)
+    else e.main.push(path)
+    out.set(id, e)
   }
   return out
 }

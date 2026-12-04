@@ -661,6 +661,10 @@ export default function SettingsView({ settings, onSaved }: Props): JSX.Element 
                 Max runs at once
                 <span className="mono">{settings.maxConcurrent}</span>
               </div>
+              <div className="field">
+                Run files
+                <span className="mono">{settings.keepRunFiles !== false ? 'Kept' : 'Old ones deleted'}</span>
+              </div>
             </div>
           </section>
         )}
@@ -808,7 +812,7 @@ export default function SettingsView({ settings, onSaved }: Props): JSX.Element 
         <section id="runs" className="settings-section" aria-labelledby="runs-title">
           <div className="st-card-head">
             <h2 id="runs-title">Runs</h2>
-            <p className="section-intro">How many local runs can go at once, across all actions.</p>
+            <p className="section-intro">How many local runs can go at once, across all actions, and what's kept from old runs.</p>
           </div>
           <div className="form">
             <label className="field">
@@ -821,6 +825,15 @@ export default function SettingsView({ settings, onSaved }: Props): JSX.Element 
                 value={form.maxConcurrent}
                 onChange={(e) => set('maxConcurrent', Number(e.target.value) || 1)}
               />
+            </label>
+            <label className="field wide check-field">
+              <span className="inputrow">
+                <input type="checkbox" checked={form.keepRunFiles !== false} onChange={(e) => set('keepRunFiles', e.target.checked)} />
+                Keep run files
+              </span>
+              <span className="note">
+                Each run's log and its folder ($RUN_DIR, with files steps left there). Kept, they stay for analysis. Turned off, files of runs older than the last 200 are deleted.
+              </span>
             </label>
           </div>
         </section>

@@ -19,7 +19,7 @@ export function exportSettings(s: Settings, path: string): void {
     linear: { teamKey: s.linearTeamKey, pollSeconds: s.pollSeconds, hiddenStateTypes: s.hiddenStateTypes, columnOrder: s.columnOrder, columns: s.columns },
     repo: { path: s.repoPath, baseBranch: s.baseBranch },
     worktrees: { mode: s.worktreeMode, path: s.worktreePath },
-    runs: { maxConcurrent: s.maxConcurrent },
+    runs: { maxConcurrent: s.maxConcurrent, keepFiles: s.keepRunFiles },
     projects: s.projects.map((p) => ({ id: p.id, name: p.name, linearProjectIds: p.linearProjectIds })),
     // Everything but the on/off switch, which stays per machine.
     automations: s.automations.map(({ enabled: _on, ...a }) => a)
@@ -106,7 +106,9 @@ export function readImportGroups(path: string, current: Settings): ImportGroupDa
     const u: SettingsUpdate = {}
     const max = num(raw.runs?.maxConcurrent, 1, 10)
     if (max) u.maxConcurrent = max
-    add('runs', 'Runs', u, max ? `${max} local runs at once` : '')
+    if (typeof raw.runs?.keepFiles === 'boolean') u.keepRunFiles = raw.runs.keepFiles
+    const keepNote = u.keepRunFiles === undefined ? '' : u.keepRunFiles ? 'keep run files' : 'delete files of old runs'
+    add('runs', 'Runs', u, [max ? `${max} local runs at once` : '', keepNote].filter(Boolean).join(' · '))
   }
   let fileProjects: NightShiftProject[] = []
   if (Array.isArray(raw.projects)) {

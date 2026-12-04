@@ -1,7 +1,7 @@
 import { app } from 'electron'
 import { spawn, ChildProcess } from 'child_process'
 import type { Writable } from 'stream'
-import { appendFileSync, mkdirSync, readFileSync, readdirSync, writeFileSync, existsSync } from 'fs'
+import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync, existsSync } from 'fs'
 import { isAbsolute, join, normalize } from 'path'
 import { homedir, hostname } from 'os'
 import { CLAUDE_RUN_FLAGS, DEFAULT_WORKTREE_PATH, FINISH_RUN_EXIT_CODE, globalRunKey, isActiveRun, resumableStep, setLabel } from '../shared/types'
@@ -14,6 +14,35 @@ import { prepareBaseCheckout } from './git'
 const TAIL_CHARS = 20000
 const AUTO_RERUN_HOURS = 12
 const RECOVER_SESSIONS = 60 // recent runs checked on start for a Claude session to continue
+const HISTORY_MAX = 200 // runs kept in runs.json
+
+// A script step can hand context to later Claude steps in the same run by writing this file in
+// $RUN_DIR; it's added to the end of each later Claude step's prompt, up to RUN_CONTEXT_MAX bytes.
+export const RUN_CONTEXT_FILE = 'agent-context.md'
+export const RUN_CONTEXT_MAX = 40 * 1024
+const BROKEN_END = new RegExp(String.fromCharCode(0xfffd) + '+$') // U+FFFD left where a cut split a character
+
+// The prompt with $RUN_DIR/agent-context.md added under its own heading, when the file exists.
+// note: one line for the run's log, or null when there was nothing to add.
+export function withRunContext(prompt: string, runDir: string): { prompt: string; note: string | null } {
+  const file = join(runDir, RUN_CONTEXT_FILE)
+  let buf: Buffer
+  try {
+    if (!statSync(file).isFile()) return { prompt, note: null }
+    buf = readFileSync(file)
+  } catch {
+    return { prompt, note: null }
+  }
+  const kb = (n: number): string => `${(n / 1024).toFixed(1)} KB`
+  const cut = buf.length > RUN_CONTEXT_MAX
+  // Cutting by bytes can split a character; drop the broken end.
+  let text = (cut ? buf.subarray(0, RUN_CONTEXT_MAX) : buf).toString('utf8')
+  if (cut) text = text.replace(BROKEN_END, '') + `\n\n[Cut at ${kb(RUN_CONTEXT_MAX)}: ${RUN_CONTEXT_FILE} is ${kb(buf.length)}.]`
+  return {
+    prompt: `${prompt}\n\n## Context from earlier steps\n\n${text}`,
+    note: `Added ${RUN_CONTEXT_FILE} to the prompt (${kb(buf.length)}${cut ? `, cut to ${kb(RUN_CONTEXT_MAX)}` : ''}).`
+  }
+}
 
 export interface RunnerDeps {
   getRepoPath(): string
@@ -21,6 +50,7 @@ export interface RunnerDeps {
   getWorktreeMode(): WorktreeMode
   getWorktreePath(): string
   getMaxConcurrent(): number
+  keepRunFiles(): boolean // false: delete the files of runs that drop out of the history
   moveIssue(issueId: string, stateName: string): Promise<void>
   onRuns(runs: Run[]): void
   onOutput(runId: string, chunk: string): void
@@ -60,6 +90,17 @@ export class Runner {
   constructor(private deps: RunnerDeps) {
     mkdirSync(join(this.dir, 'logs'), { recursive: true })
     this.runs = this.loadHistory()
+    this.pruneRunFiles()
+  }
+
+  // A run's own folder, $RUN_DIR: for steps to share files within the run.
+  runDir(run: Run): string {
+    return join(this.dir, run.id)
+  }
+
+  // The "Keep run files" setting changed: with it off, clear out what's no longer in the history.
+  runFilesSettingChanged(): void {
+    this.pruneRunFiles()
   }
 
   list(): Run[] {
@@ -363,6 +404,11 @@ export class Runner {
     const { run, def } = a
     run.status = 'running'
     run.startedAt = Date.now()
+    try {
+      mkdirSync(this.runDir(run), { recursive: true })
+    } catch (err) {
+      this.log(run, `Couldn't create the run folder ${this.runDir(run)}: ${(err as Error).message}\n`)
+    }
     const agentWorktree = run.worktreeMode === 'agent'
     let worktreeReady = !agentWorktree && existsSync(run.worktree)
     // Global actions start with a fresh checkout of the base branch (run.steps[0]).
@@ -515,14 +561,15 @@ export class Runner {
       BASE: this.deps.getBaseBranch(),
       WORKTREE: run.worktree,
       WORKTREE_MODE: run.worktreeMode ?? 'nightshift',
-      REPO: this.deps.getRepoPath()
+      REPO: this.deps.getRepoPath(),
+      RUN_DIR: this.runDir(run)
     }
   }
 
   // $VARS are filled in here (not by the shell) so the same steps work in cmd, PowerShell and bash.
   private expand(cmd: string, run: Run): string {
     const v = this.vars(run)
-    return cmd.replace(/\$(TICKET|ID|BRANCH|BASE|WORKTREE_MODE|WORKTREE|REPO)\b/g, (_, k: string) => v[k])
+    return cmd.replace(/\$(TICKET|ID|BRANCH|BASE|WORKTREE_MODE|WORKTREE|REPO|RUN_DIR)\b/g, (_, k: string) => v[k])
   }
 
   private shell(a: Active, cmd: string, cwd: string, claude = false, resume?: { sessionId: string; prompt: string }): Promise<number> {
@@ -556,7 +603,14 @@ export class Runner {
         child.stdin.on('error', () => {
           /* the process went away; close handles the rest */
         })
-        child.stdin.write(userMessage(session.prompt))
+        // A step starting (not a reply to an ended run) also gets what earlier steps left in $RUN_DIR.
+        let prompt = session.prompt
+        if (!resume) {
+          const ctx = withRunContext(prompt, this.runDir(a.run))
+          prompt = ctx.prompt
+          if (ctx.note) this.log(a.run, `  ${ctx.note}\n`)
+        }
+        child.stdin.write(userMessage(prompt))
         a.run.interactive = true
         this.changed()
       }
@@ -660,8 +714,40 @@ export class Runner {
   }
 
   private changed(): void {
+    if (this.runs.length > HISTORY_MAX && !this.deps.keepRunFiles()) this.pruneRunFiles()
     this.saveHistory()
     this.deps.onRuns(this.runs)
+  }
+
+  // With "Keep run files" off: runs past the history limit leave the list, and every log, events
+  // file and run folder not belonging to a run still in the history is deleted.
+  private pruneRunFiles(): void {
+    if (this.deps.keepRunFiles()) return
+    const kept = new Set<string>()
+    this.runs = this.runs.filter((r, i) => {
+      const keep = i < HISTORY_MAX || this.active.has(r.id) || isActiveRun(r.status)
+      if (keep) kept.add(r.id)
+      return keep
+    })
+    const ownerOf = (file: string): string => file.replace(/\.events\.jsonl$|\.log$/, '')
+    const remove = (path: string): void => {
+      try {
+        rmSync(path, { recursive: true, force: true })
+      } catch {
+        /* in use or gone; tried again next time */
+      }
+    }
+    try {
+      for (const f of readdirSync(join(this.dir, 'logs'))) {
+        if ((f.endsWith('.log') || f.endsWith('.events.jsonl')) && !kept.has(ownerOf(f))) remove(join(this.dir, 'logs', f))
+      }
+      // Run folders are named after their run; only folders shaped like a run id are touched.
+      for (const e of readdirSync(this.dir, { withFileTypes: true })) {
+        if (e.isDirectory() && e.name !== 'logs' && /^[a-z0-9][a-z0-9-]*$/.test(e.name) && !kept.has(e.name)) remove(join(this.dir, e.name))
+      }
+    } catch {
+      /* best effort */
+    }
   }
 
   private loadHistory(): Run[] {
@@ -684,7 +770,7 @@ export class Runner {
   }
 
   private saveHistory(): void {
-    const keep = this.runs.slice(0, 200).map((r) => ({ ...r, logTail: r.logTail.slice(-4000) }))
+    const keep = this.runs.slice(0, HISTORY_MAX).map((r) => ({ ...r, logTail: r.logTail.slice(-4000) }))
     try {
       writeFileSync(join(this.dir, 'runs.json'), JSON.stringify(keep))
     } catch {

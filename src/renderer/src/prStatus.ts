@@ -31,7 +31,8 @@ export async function refreshPrs(urls: string[], force = false): Promise<void> {
   notify()
   try {
     const r = await window.nightShift.getPrStatuses(urls, force)
-    statuses = { ...statuses, ...r.statuses }
+    const fresh = Object.fromEntries(Object.entries(r.statuses).filter(([u, s]) => !keepLocal(u, s)))
+    statuses = { ...statuses, ...fresh }
     error = r.error ?? null
   } catch (err) {
     error = (err as Error).message
@@ -69,11 +70,47 @@ export function usePrStatus(url: string | undefined): { status: PrStatus | null;
   return { status: url ? statuses[url] ?? null : null, error, loading }
 }
 
+// PRs being merged right now, and PRs this app merged (with when). The first stops a second merge
+// request; both keep a poll that lands mid-merge, or one GitHub answers a little stale, from
+// showing the PR as open again.
+const merging = new Set<string>()
+const mergedHere = new Map<string, number>()
+const MERGED_HOLD_MS = 120_000
+
+function keepLocal(url: string, incoming: PrStatus): boolean {
+  if (incoming.state === 'merged') return false
+  if (merging.has(url)) return true
+  const at = mergedHere.get(url)
+  return at !== undefined && Date.now() - at < MERGED_HOLD_MS
+}
+
+export const isMerging = (url: string): boolean => merging.has(url)
+
+// Shows the PR as merged straight away and merges it on GitHub. If GitHub says no, the PR goes back
+// to how it was and the reason comes back to show.
 export async function mergePullRequest(url: string): Promise<string | null> {
   if (!window.nightShift.mergePr) return 'Restart Night Shift to merge from here.'
-  const r = await window.nightShift.mergePr(url)
-  await refreshPrs([url], true)
-  if ('error' in r) return r.error
+  if (merging.has(url)) return null
+  const before = statuses[url]
+  merging.add(url)
+  if (before) statuses = { ...statuses, [url]: { ...before, state: 'merged', autoMerge: false } }
+  notify()
+  let r: { ok: true } | { error: string }
+  try {
+    r = await window.nightShift.mergePr(url)
+  } catch (err) {
+    r = { error: (err as Error).message }
+  }
+  merging.delete(url)
+  if ('error' in r) {
+    if (before) statuses = { ...statuses, [url]: before }
+    notify()
+    void refreshPrs([url], true)
+    return `Not merged: ${r.error}`
+  }
+  mergedHere.set(url, Date.now())
+  notify()
+  void refreshPrs([url], true)
   // Merging moves the base branch, so other PRs may now conflict. GitHub works that out in the
   // background (reporting "unknown" for a few seconds), so check them all now and twice more.
   const others = (): string[] => boardUrls.filter((u) => u !== url)

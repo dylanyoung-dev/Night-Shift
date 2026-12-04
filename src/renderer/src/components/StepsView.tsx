@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useMemo, useRef, useState } from 'react'
 import { ActionIcon, IconPicker } from './ActionIcon'
 import SaveStatus from './SaveStatus'
+import CommandEditor from './CommandEditor'
 import { CLAUDE_RUN_FLAGS, DEFAULT_CLAUDE_COMMAND, DEFAULT_FAILURE_LABEL, DEFAULT_FAILURE_RETRIES, FINISH_RUN_EXIT_CODE, setLabel, type LinearState, type OnFailure, type SaveConflict, type Settings, type StepDef, type StepSet, type StepsFile, type WorktreeMode } from '../../../shared/types'
 import { groupSteps } from '../util'
 import { StatusIcon } from './LinearIcons'
@@ -317,16 +318,12 @@ export default function StepsView({ settings, states }: Props): JSX.Element {
                   </select>
                 </label>
               ) : (
-                <textarea
-                  className="pipe-code"
-                  aria-label={`Step ${i + 1} command`}
-                  spellCheck={false}
-                  rows={(st.run ?? '').length > 90 ? 2 : 1}
+                <CommandEditor
+                  label={`Step ${i + 1} command`}
+                  language={st.type === 'claude' ? 'claude' : 'shell'}
                   placeholder={st.type === 'claude' ? 'claude -p "/build $TICKET"' : 'npm ci'}
                   value={st.run ?? ''}
-                  onChange={(e) => changeStep(i, { run: e.target.value.replace(/\r?\n/g, ' ') })}
-                  // One command: Enter doesn't add a line (long commands still wrap).
-                  onKeyDown={(e) => e.key === 'Enter' && e.preventDefault()}
+                  onChange={(run) => changeStep(i, { run })}
                 />
               )}
               {st.type === 'script' && (

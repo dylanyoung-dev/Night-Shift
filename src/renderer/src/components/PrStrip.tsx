@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { LinearPullRequest } from '../../../shared/types'
-import { canMerge, mergePullRequest, prProblem, refreshPrs, stopPrChecks, usePrStatus } from '../prStatus'
+import { canMerge, isMerging, mergePullRequest, prProblem, refreshPrs, stopPrChecks, usePrStatus } from '../prStatus'
 import { ChecksIcon } from './PrChip'
 import { PullRequestIcon } from './LinearIcons'
 
@@ -8,6 +8,27 @@ import { PullRequestIcon } from './LinearIcons'
 // list failed and running checks (each opens on GitHub) and to confirm a merge, which asks once more.
 
 const METHOD: Record<string, string> = { squash: 'Squash and merge', merge: 'Merge', rebase: 'Rebase and merge' }
+
+// How long a check has been going: "45s", "4m 12s", "1h 03m".
+function elapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000))
+  if (s < 60) return `${s}s`
+  const m = Math.floor(s / 60)
+  if (m < 60) return `${m}m ${String(s % 60).padStart(2, '0')}s`
+  return `${Math.floor(m / 60)}h ${String(m % 60).padStart(2, '0')}m`
+}
+
+// The current time, updated every second while `ticking` is on.
+function useNow(ticking: boolean): number {
+  const [now, setNow] = useState(Date.now)
+  useEffect(() => {
+    if (!ticking) return
+    setNow(Date.now())
+    const t = setInterval(() => setNow(Date.now()), 1000)
+    return () => clearInterval(t)
+  }, [ticking])
+  return now
+}
 
 // Open or closed per pull request, for as long as the app runs. Unset: open only when something's wrong.
 const openRows = new Map<string, boolean>()
@@ -33,6 +54,7 @@ function PrRow({ pr, openUrl }: { pr: LinearPullRequest; openUrl(url: string): v
   const running = status?.checks.items.filter((c) => c.state === 'pending') ?? []
   const passed = status?.checks.items.filter((c) => c.state === 'success').length ?? 0
   const total = status?.checks.items.length ?? 0
+  const now = useNow(running.some((c) => c.startedAt))
   const open = confirm || (openRows.get(pr.url) ?? problem?.tone === 'bad')
   const toggle = (): void => {
     openRows.set(pr.url, !open)
@@ -51,12 +73,14 @@ function PrRow({ pr, openUrl }: { pr: LinearPullRequest; openUrl(url: string): v
     setStopping(false)
   }
 
+  // The PR shows as merged at once (the store does that); if GitHub refuses, it comes back with why.
   async function merge(): Promise<void> {
+    if (merging || isMerging(pr.url)) return
     setMerging(true)
     setMergeError(null)
+    setConfirm(false)
     const err = await mergePullRequest(pr.url)
     setMerging(false)
-    setConfirm(false)
     setMergeError(err)
   }
 
@@ -82,7 +106,7 @@ function PrRow({ pr, openUrl }: { pr: LinearPullRequest; openUrl(url: string): v
           <span className="pr-state good">{status.autoMerge ? 'Auto-merge on' : 'Ready to merge'}</span>
         ) : null}
         <span className="spacer" />
-        {status && canMerge(status) && !confirm && (
+        {status && canMerge(status) && !confirm && !merging && (
           <button
             className="btn small"
             type="button"
@@ -164,7 +188,15 @@ function PrRow({ pr, openUrl }: { pr: LinearPullRequest; openUrl(url: string): v
                   ) : (
                     <span>{c.name}</span>
                   )}
-                  <span className="note">{c.state === 'failure' ? 'failed' : 'running'}</span>
+                  <span className="note">
+                    {c.state === 'failure' ? 'failed' : 'running'}
+                    {c.state === 'pending' && c.startedAt && (
+                      <span className="pr-check-time" title={`Started ${new Date(c.startedAt).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}`}>
+                        {' '}
+                        · {elapsed(now - c.startedAt)}
+                      </span>
+                    )}
+                  </span>
                 </li>
               ))}
               {passed > 0 && (

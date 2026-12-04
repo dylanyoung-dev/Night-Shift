@@ -134,6 +134,7 @@ export interface Settings {
   worktreePath: string // template; $REPO $ID $TICKET $BRANCH are filled in
   pollSeconds: number // how often to check Linear
   maxConcurrent: number // local runs at once, across all states
+  keepRunFiles: boolean // keep every run's log and folder; false deletes those of runs past the last 200
   hiddenStateTypes: string[] // Linear state types left off the board
   columnOrder: string[] // board columns by state name, as arranged by dragging; empty = Linear's order
   columns: Record<string, ColumnSettings> // per board column, by state name
@@ -155,7 +156,7 @@ export interface Settings {
 
 // The settings every machine shares (one copy, on the host), and the host machine's own.
 export type SharedSettings = Pick<Settings, 'linearTeamKey' | 'baseBranch' | 'worktreeMode' | 'pollSeconds' | 'projects' | 'automations'>
-export type HostMachineSettings = Pick<Settings, 'repoPath' | 'worktreePath' | 'maxConcurrent'>
+export type HostMachineSettings = Pick<Settings, 'repoPath' | 'worktreePath' | 'maxConcurrent' | 'keepRunFiles'>
 
 // How one board column looks. Unset fields keep Linear's look.
 export interface ColumnSettings {
@@ -276,6 +277,7 @@ export interface PrCheck {
   name: string
   state: 'pending' | 'success' | 'failure' | 'skipped'
   url: string | null
+  startedAt?: number // ms; when GitHub started it (for a commit status, when it was set)
 }
 // A pull request's changed files, for the Code review tab. `patch` is GitHub's unified diff for the
 // file (hunks only); it's missing for binary files and diffs too big for GitHub to send.
@@ -513,6 +515,75 @@ export interface UsageReport {
   byProject: UsageSlice[]
 }
 
+// What Night Shift's runs on one ticket used: tokens from their Claude sessions (sub-agents included)
+// and what those would cost at Claude API list prices. Only runs started on this machine (or the
+// host, in remote mode) count, since the session logs live there.
+export interface RunCost extends TokenCounts {
+  cost: number // US dollars at API list prices
+  unpriced: number // tokens from models with no known price, left out of cost
+  models: Record<string, number> // cost per model id
+}
+export interface TicketCost {
+  total: RunCost
+  runs: { runId: string; stepsName: string; startedAt?: number; cost: number; tokens: number }[] // newest first
+  sessions: number // Claude sessions found for the runs
+  missing: number // Claude steps whose session log isn't on this machine
+}
+
+// The Cost tab: every run on a ticket taken apart, from the runs' Claude session logs. Money is US
+// dollars at Claude API list prices (an estimate of size, not a bill on a Claude plan).
+export interface CostTokens {
+  input: number
+  output: number
+  write5m: number // cache writes kept 5 minutes
+  write1h: number // cache writes kept 1 hour (priced higher)
+  cacheRead: number
+  calls: number // API calls (assistant messages)
+  cost: number
+  costBy: { input: number; output: number; cacheWrite: number; cacheRead: number }
+  unpriced: number // tokens from models with no known price, left out of cost
+}
+export interface AgentCost extends CostTokens {
+  kind: 'step' | 'subagent'
+  id: string // session id, or the sub-agent's id
+  label: string // the step's name, or the sub-agent's description
+  agentType?: string // sub-agents: the agent type (Explore, reviewer, …)
+  model: string // the model that cost the most here
+  models: Record<string, number> // cost per model
+  startedAt?: number
+  endedAt?: number
+  prompt: string // the first message it was given (shortened when long)
+  promptChars: number // the first message's full length
+  context: { start: number; peak: number; end: number; series: number[] } // context size per API call (tokens), series shortened to at most 80 points
+  tools: { name: string; calls: number; resultChars: number }[] // most result text first
+  subagents: AgentCost[]
+}
+export interface StepCostDetail {
+  index: number
+  name: string
+  type: string
+  status: string
+  sessionId?: string
+  agent: AgentCost | null // null: not a Claude step, or its log isn't on this machine
+  missing: boolean // a Claude session whose log isn't on this machine
+}
+export interface RunCostDetail extends CostTokens {
+  runId: string
+  stepsName: string
+  status: RunStatus
+  startedAt?: number
+  endedAt?: number
+  steps: StepCostDetail[]
+}
+export interface TicketCostDetail {
+  generatedAt: number
+  total: CostTokens
+  byModel: (CostTokens & { model: string })[] // most cost first
+  byAgent: { name: string; kind: 'step' | 'subagent'; count: number; cost: number; tokens: number; models: Record<string, number> }[] // per step name and sub-agent type, most cost first
+  runs: RunCostDetail[] // newest first
+  missing: number // Claude sessions whose logs aren't on this machine
+}
+
 // Tickets completed in Linear, and what Night Shift's agents spent on them.
 export interface TicketDone {
   identifier: string
@@ -672,6 +743,8 @@ export interface NightShiftApi {
   linearImage?(url: string): Promise<string | null> // data: URL for an image uploaded to Linear
   getUsage?(days: number, refresh?: boolean): Promise<UsageReport>
   getTicketStats?(days: number, refresh?: boolean): Promise<TicketStats> // refresh: rebuild now and wait
+  getTicketCost?(issueId: string): Promise<TicketCost | { error: string }> // tokens and API-price cost of the ticket's runs
+  getTicketCostDetail?(issueId: string): Promise<TicketCostDetail | { error: string }> // the Cost tab: runs, steps and sub-agents taken apart
   onTicketStats?(cb: (days: number, stats: TicketStats) => void): () => void // a background rebuild finished
   onIssueSynced?(cb: (issueId: string) => void): () => void // one ticket was re-read from Linear (after a run step, an edit…)
   getMcpInfo?(): Promise<{ enabled: boolean; running: boolean; config: string }> // Claude Desktop's MCP setup

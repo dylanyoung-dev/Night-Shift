@@ -4,6 +4,7 @@ import { isActiveRun, type LinearIssue, type Run, type StepChoice } from '../../
 import Composer, { composerShown } from './Composer'
 import LogText from './LogText'
 import ActionMenu from './ActionMenu'
+import TicketCostFact from './TicketCostFact'
 import { duration, groupSteps, runColor, runLabel, stepColor, stripAnsi } from '../util'
 
 export interface RunDetailsProps {
@@ -147,6 +148,7 @@ export default function RunDetails({ issue, run, history, log, sets, onStart, on
               {worktree}
             </div>
           </div>
+          <TicketCostFact issueId={issue?.id ?? run?.issueId ?? null} runs={runs} />
         </div>
         {run?.branch && <div className="run-branch mono">{run.branch}</div>}
 

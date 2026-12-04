@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, No
 import { hostname } from 'os'
 import { basename, dirname, join } from 'path'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'fs'
-import type { BoardData, HostMachineSettings, ImportGroupKey, IssueUpdate, LinearIssue, LinearState, PrDraftComment, RemoteTarget, Run, SaveConflict, Settings, SettingsUpdate, SharedSettings, StepSet, StepsFile } from '../shared/types'
+import type { BoardData, HostMachineSettings, ImportGroupKey, IssueUpdate, LinearIssue, LinearState, PrDraftComment, RemoteTarget, Run, SaveConflict, Settings, SettingsUpdate, SharedSettings, StepSet, StepsFile, TicketCost } from '../shared/types'
 import { ASK_AGENT_ACTION, CLAUDE_RUN_FLAGS, globalRunKey, isActiveRun } from '../shared/types'
 import { getGithubToken, getLinearKey, getSettings, migrateLooseSecrets, updateSettings } from './settings'
 import { addComment, addLabelByName, fetchIssue, fetchIssues, fetchStates, fetchTeamMeta, moveIssue, removeLabelByName, updateIssue, fetchIssueDetail, fetchIssueRelations, fetchLinearImage, fetchIssueStates, editIssueText, currentDocument, sameText, editDocument, uploadToLinear, attachToIssue } from './linear'
@@ -10,7 +10,8 @@ import { globalSet, loadSteps, parseSteps, saveSteps, setForState, setsForState,
 import { Runner, resolveWorktreePath } from './runner'
 import { cleanupWorktrees } from './worktreeCleanup'
 import { fetchPrStatuses, mergePr, cancelPrChecks, fetchPrFiles, submitPrReview } from './github'
-import { getUsage, sessionTotals, usageProgress } from './usage'
+import { getUsage, sessionCosts, sessionTotals, usageProgress } from './usage'
+import { ticketCostDetail } from './ticketCostDetail'
 import { McpServer } from './mcpServer'
 import { cachedTicketStats, onTicketStatsUpdated, refreshTicketStats, TICKET_STATS_EVERY } from './ticketStats'
 import { checkLimits, getLimits, loadLimits, onLimitsChange } from './limits'
@@ -155,6 +156,7 @@ const runner: Runner = new Runner({
   getWorktreeMode: () => getSettings().worktreeMode,
   getWorktreePath: () => getSettings().worktreePath,
   getMaxConcurrent: () => Math.max(1, getSettings().maxConcurrent),
+  keepRunFiles: () => getSettings().keepRunFiles !== false,
   moveIssue: async (issueId, stateName) => {
     const key = getLinearKey()
     if (!key) throw new Error('No Linear API key set')
@@ -246,13 +248,13 @@ function tickAutomations(): void {
 }
 
 const SHARED_KEYS = ['linearTeamKey', 'baseBranch', 'worktreeMode', 'pollSeconds', 'projects', 'automations'] as const
-const HOST_MACHINE_KEYS = ['repoPath', 'worktreePath', 'maxConcurrent'] as const
+const HOST_MACHINE_KEYS = ['repoPath', 'worktreePath', 'maxConcurrent', 'keepRunFiles'] as const
 
 function sharedOf(s: Settings): SharedSettings {
   return { linearTeamKey: s.linearTeamKey, baseBranch: s.baseBranch, worktreeMode: s.worktreeMode, pollSeconds: s.pollSeconds, projects: s.projects, automations: s.automations }
 }
 function hostMachineOf(s: Settings): HostMachineSettings {
-  return { repoPath: s.repoPath, worktreePath: s.worktreePath, maxConcurrent: s.maxConcurrent }
+  return { repoPath: s.repoPath, worktreePath: s.worktreePath, maxConcurrent: s.maxConcurrent, keepRunFiles: s.keepRunFiles }
 }
 // The name shown to others for edits made in this window.
 const thisMachine = (): string => host.view().name || getSettings().host.name || hostname()
@@ -414,6 +416,37 @@ function usageHere(days: number, refresh: boolean): ReturnType<typeof getUsage> 
   return getUsage(Math.min(365, Math.max(1, Math.round(Number(days) || 30))), sessions, refresh)
 }
 
+// Tokens and API-price cost of every run on one ticket, from the runs' Claude session logs.
+async function ticketCostHere(issueId: string): Promise<TicketCost> {
+  const runs = runner
+    .list()
+    .filter((r) => !r.global && r.issueId === issueId)
+    .sort((a, b) => (b.startedAt ?? b.createdAt) - (a.startedAt ?? a.createdAt))
+  const groups = runs.map((r) => ({ key: r.id, sessions: [...new Set(r.steps.map((st) => st.sessionId).filter((x): x is string => !!x))] }))
+  const { byKey, found } = await sessionCosts(groups)
+  const total: TicketCost['total'] = { input: 0, output: 0, cacheWrite: 0, cacheRead: 0, messages: 0, cost: 0, unpriced: 0, models: {} }
+  for (const c of byKey.values()) {
+    total.input += c.input
+    total.output += c.output
+    total.cacheWrite += c.cacheWrite
+    total.cacheRead += c.cacheRead
+    total.messages += c.messages
+    total.cost += c.cost
+    total.unpriced += c.unpriced
+    for (const [m, v] of Object.entries(c.models)) total.models[m] = (total.models[m] ?? 0) + v
+  }
+  const all = new Set(groups.flatMap((g) => g.sessions))
+  return {
+    total,
+    runs: runs.map((r) => {
+      const c = byKey.get(r.id)
+      return { runId: r.id, stepsName: r.stepsName, startedAt: r.startedAt, cost: c?.cost ?? 0, tokens: c ? c.input + c.output + c.cacheWrite + c.cacheRead : 0 }
+    }),
+    sessions: [...all].filter((s) => found.has(s)).length,
+    missing: [...all].filter((s) => !found.has(s)).length
+  }
+}
+
 function ticketCtx(projectId: string | null): Parameters<typeof cachedTicketStats>[2] {
   const s = getSettings()
   const project = s.projects.find((p) => p.id === projectId) ?? null
@@ -476,6 +509,8 @@ const ops: HostOps = {
   usage: (days, refresh) => usageHere(days, refresh),
   usageProgress: () => usageProgress(),
   ticketStats: (days, projectId, refresh) => ticketStatsHere(days, projectId, refresh),
+  ticketCost: (issueId) => ticketCostHere(issueId),
+  ticketCostDetail: (issueId) => ticketCostDetail(runner.list(), issueId),
   limits: () => getLimits(),
   checkLimits: () => checkLimits(getSettings().repoPath)
 }
@@ -720,6 +755,7 @@ function registerIpc(): void {
     applyTheme()
     applyMcp()
     if (s.maxConcurrent !== before.maxConcurrent) runner.limitChanged()
+    if (s.keepRunFiles !== before.keepRunFiles) runner.runFilesSettingChanged()
     const modeChanged = s.mode !== before.mode || s.remote.host !== before.remote.host || s.remote.port !== before.remote.port
     if (modeChanged) {
       log.info(s.mode === 'remote' ? `remote mode: using ${s.remote.host}:${s.remote.port}` : 'remote mode off: this machine runs its own agents')
@@ -1033,6 +1069,22 @@ function registerIpc(): void {
     return remoteMode()
       ? viaHostOrThrow('GET', `/ticket-stats?days=${Number(days) || 30}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ''}${refresh ? '&refresh=1' : ''}`)
       : ticketStatsHere(days, projectId, Boolean(refresh))
+  })
+  ipcMain.handle('usage:ticket-cost', async (_e, issueId: unknown) => {
+    if (typeof issueId !== 'string' || !issueId) return { error: 'No ticket.' }
+    try {
+      return remoteMode() ? await viaHostOrThrow('GET', `/ticket-cost?issueId=${encodeURIComponent(issueId)}`) : await ticketCostHere(issueId)
+    } catch (err) {
+      return { error: (err as Error).message }
+    }
+  })
+  ipcMain.handle('usage:ticket-cost-detail', async (_e, issueId: unknown) => {
+    if (typeof issueId !== 'string' || !issueId) return { error: 'No ticket.' }
+    try {
+      return remoteMode() ? await viaHostOrThrow('GET', `/ticket-cost-detail?issueId=${encodeURIComponent(issueId)}`) : await ticketCostDetail(runner.list(), issueId)
+    } catch (err) {
+      return { error: (err as Error).message }
+    }
   })
   // A background rebuild finished: show it on the usage page now, not on its next ask.
   onTicketStatsUpdated((days, projectId, stats) => {

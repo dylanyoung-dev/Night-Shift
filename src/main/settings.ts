@@ -19,6 +19,7 @@ const defaults: Stored = {
   worktreePath: DEFAULT_WORKTREE_PATH,
   pollSeconds: 60,
   maxConcurrent: 3,
+  keepRunFiles: true,
   hiddenStateTypes: ['backlog', 'completed', 'canceled'],
   columnOrder: [],
   columns: {},
@@ -223,6 +224,7 @@ export function updateSettings(update: SettingsUpdate): Settings {
   }
   s.boardRefreshMinutes = clamp(s.boardRefreshMinutes, 1, 120, 5)
   s.mcp = { enabled: s.mcp?.enabled !== false }
+  s.keepRunFiles = s.keepRunFiles !== false
   delete (s as Partial<Settings>).sharedRevs
   delete (s as Partial<Settings>).saveError
   s.columnOrder = Array.isArray(s.columnOrder) ? [...new Set(s.columnOrder.map(String).filter(Boolean))] : []
