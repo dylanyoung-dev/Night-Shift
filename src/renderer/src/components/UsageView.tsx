@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import { TicketChartCard, TicketTiles, useTicketStats } from './TicketStatsSection'
 import { Icon } from './Icons'
+import { smoothBand, smoothLine, type Pt } from './chartCurve'
 import type { PlanLimits, TokenCounts, UsageDay, UsageReport, UsageSlice } from '../../../shared/types'
 
 type Metric = 'all' | 'work' | 'output' | 'cacheRead' | 'messages'
@@ -346,8 +347,11 @@ function Tile({ label, t }: { label: string; t: TokenCounts }): JSX.Element {
   )
 }
 
+// Tokens per day as a flowing area. For all tokens it's stacked: Night Shift's runs underneath, your
+// own sessions on top, so the outline is the day's total. Hover shows the day in full.
 function DayChart({ days, metric }: { days: UsageDay[]; metric: Metric }): JSX.Element {
   const wrapRef = useRef<HTMLDivElement>(null)
+  const gid = useId().replace(/:/g, '')
   const [width, setWidth] = useState(800)
   const [hover, setHover] = useState<number | null>(null)
   useLayoutEffect(() => {
@@ -360,79 +364,126 @@ function DayChart({ days, metric }: { days: UsageDay[]; metric: Metric }): JSX.E
   }, [])
 
   const H = 220
-  const pad = { l: 48, r: 8, t: 12, b: 26 }
+  const pad = { l: 48, r: 16, t: 14, b: 26 }
   const plotW = Math.max(100, width - pad.l - pad.r)
   const plotH = H - pad.t - pad.b
   const vals = days.map((d) => value(d, metric))
+  // Night Shift's share is only known for all tokens.
+  const stacked = metric === 'all'
+  const ns = days.map((d, i) => (stacked ? Math.min(d.nightShift, vals[i]) : 0))
   const max = niceMax(Math.max(...vals, 1))
-  const slot = plotW / days.length
-  const barW = Math.max(2, Math.min(28, slot - 2))
+  const step = days.length > 1 ? plotW / (days.length - 1) : 0
+  const x = (i: number): number => (days.length > 1 ? pad.l + i * step : pad.l + plotW / 2)
   const y = (v: number): number => pad.t + plotH - (v / max) * plotH
   const ticks = [0, max / 2, max]
   const labelEvery = Math.ceil(days.length / Math.max(2, Math.floor(plotW / 70)))
   const h = hover !== null ? days[hover] : null
 
+  const base: Pt[] = days.map((_d, i) => [x(i), y(0)])
+  const topPts: Pt[] = days.map((_d, i) => [x(i), y(vals[i])])
+  const nsPts: Pt[] = days.map((_d, i) => [x(i), y(ns[i])])
+  const series = stacked
+    ? [
+        { key: 'ns', cls: 's2', band: smoothBand(nsPts, base), line: smoothLine(nsPts) },
+        { key: 'you', cls: 's1', band: smoothBand(topPts, nsPts), line: smoothLine(topPts) }
+      ]
+    : [{ key: 'all', cls: 's1', band: smoothBand(topPts, base), line: smoothLine(topPts) }]
+
   return (
-    <div className="daychart" ref={wrapRef} onMouseLeave={() => setHover(null)}>
-      <svg className={hover !== null ? 'hovering' : undefined} width={width} height={H} role="img" aria-label={`Daily ${METRICS.find((m) => m.id === metric)?.label}, ${days.length} days`}>
-        {ticks.map((t) => (
-          <g key={t}>
-            <line x1={pad.l} x2={pad.l + plotW} y1={y(t)} y2={y(t)} className="grid" />
-            <text x={pad.l - 8} y={y(t)} dy="0.32em" textAnchor="end" className="axis">
-              {fmt(t)}
-            </text>
-          </g>
-        ))}
-        {days.map((d, i) => {
-          const v = vals[i]
-          const x = pad.l + i * slot + (slot - barW) / 2
-          const top = y(v)
-          const hgt = pad.t + plotH - top
-          return (
-            <g key={d.date}>
-              {v > 0 && <path d={roundedTop(x, top, barW, hgt, Math.min(4, barW / 2, hgt))} className={`bar${hover === i ? ' on' : ''}`} />}
-              {i % labelEvery === 0 && (
-                <text x={pad.l + i * slot + slot / 2} y={H - 8} textAnchor="middle" className="axis">
-                  {dayLabel(d.date, { month: 'short', day: 'numeric' })}
-                </text>
-              )}
-              <rect x={pad.l + i * slot} y={pad.t} width={slot} height={plotH} fill="transparent" onMouseEnter={() => setHover(i)} />
+    <>
+      <div
+        className="daychart flow"
+        ref={wrapRef}
+        onMouseLeave={() => setHover(null)}
+        onMouseMove={(e) => {
+          const box = e.currentTarget.getBoundingClientRect()
+          const i = days.length > 1 ? Math.round((e.clientX - box.left - pad.l) / step) : 0
+          setHover(Math.min(days.length - 1, Math.max(0, i)))
+        }}
+      >
+        <svg width={width} height={H} role="img" aria-label={`Daily ${METRICS.find((m) => m.id === metric)?.label}, ${days.length} days`}>
+          <defs>
+            {['s1', 's2'].map((c) => (
+              <linearGradient key={c} id={`${gid}-${c}`} x1="0" x2="0" y1="0" y2="1">
+                <stop offset="0%" className={`stop-${c}`} stopOpacity={0.42} />
+                <stop offset="100%" className={`stop-${c}`} stopOpacity={0.06} />
+              </linearGradient>
+            ))}
+          </defs>
+          {ticks.map((t) => (
+            <g key={t}>
+              <line x1={pad.l} x2={pad.l + plotW} y1={y(t)} y2={y(t)} className="grid" />
+              <text x={pad.l - 8} y={y(t)} dy="0.32em" textAnchor="end" className="axis">
+                {fmt(t)}
+              </text>
             </g>
-          )
-        })}
-      </svg>
-      {h && hover !== null && (
-        <div className="chart-tip" style={{ left: Math.min(width - 210, Math.max(0, pad.l + hover * slot + slot / 2 - 100)) }}>
-          <div className="tip-head">{dayLabel(h.date, { weekday: 'short', month: 'short', day: 'numeric' })}</div>
-          <div className="tip-row">
-            <span>All tokens</span>
-            <b>{fmt(total(h))}</b>
+          ))}
+          {days.map((d, i) =>
+            i % labelEvery === 0 ? (
+              <text key={d.date} x={x(i)} y={H - 8} textAnchor="middle" className="axis">
+                {dayLabel(d.date, { month: 'short', day: 'numeric' })}
+              </text>
+            ) : null
+          )}
+          {series.map((s) => (
+            <path key={`${s.key}-band`} d={s.band} fill={`url(#${gid}-${s.cls})`} />
+          ))}
+          {series.map((s) => (
+            <path key={`${s.key}-line`} d={s.line} className={`flow-line ${s.cls}`} />
+          ))}
+          {hover !== null && (
+            <g>
+              <line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={pad.t + plotH} className="crosshair" />
+              {stacked && ns[hover] > 0 && <circle cx={x(hover)} cy={y(ns[hover])} r={4.5} className="flow-dot s2" />}
+              <circle cx={x(hover)} cy={y(vals[hover])} r={4.5} className="flow-dot s1" />
+            </g>
+          )}
+        </svg>
+        {h && hover !== null && (
+          <div className="chart-tip" style={{ left: Math.min(width - 210, Math.max(0, x(hover) - 100)) }}>
+            <div className="tip-head">{dayLabel(h.date, { weekday: 'short', month: 'short', day: 'numeric' })}</div>
+            <div className="tip-row">
+              <span>All tokens</span>
+              <b>{fmt(total(h))}</b>
+            </div>
+            <div className="tip-row">
+              <span>Input</span>
+              <b>{fmt(h.input)}</b>
+            </div>
+            <div className="tip-row">
+              <span>Output</span>
+              <b>{fmt(h.output)}</b>
+            </div>
+            <div className="tip-row">
+              <span>Cache write / read</span>
+              <b>
+                {fmt(h.cacheWrite)} / {fmt(h.cacheRead)}
+              </b>
+            </div>
+            <div className="tip-row">
+              <span>Messages</span>
+              <b>{h.messages}</b>
+            </div>
+            <div className="tip-row">
+              <span>From Night Shift</span>
+              <b>{total(h) ? `${Math.round((h.nightShift / total(h)) * 100)}%` : '–'}</b>
+            </div>
           </div>
-          <div className="tip-row">
-            <span>Input</span>
-            <b>{fmt(h.input)}</b>
-          </div>
-          <div className="tip-row">
-            <span>Output</span>
-            <b>{fmt(h.output)}</b>
-          </div>
-          <div className="tip-row">
-            <span>Cache write / read</span>
-            <b>
-              {fmt(h.cacheWrite)} / {fmt(h.cacheRead)}
-            </b>
-          </div>
-          <div className="tip-row">
-            <span>Messages</span>
-            <b>{h.messages}</b>
-          </div>
-          <div className="tip-row">
-            <span>From Night Shift</span>
-            <b>{total(h) ? `${Math.round((h.nightShift / total(h)) * 100)}%` : '–'}</b>
-          </div>
+        )}
+      </div>
+      {stacked && (
+        <div className="u-legend flow-legend">
+          <span>
+            <i style={{ background: 'var(--cat-1)' }} />
+            Your sessions
+          </span>
+          <span>
+            <i style={{ background: 'var(--cat-2)' }} />
+            Night Shift runs
+          </span>
         </div>
       )}
-    </div>
+    </>
   )
 }
 
@@ -440,11 +491,6 @@ function niceMax(v: number): number {
   const p = 10 ** Math.floor(Math.log10(v))
   for (const m of [1, 2, 2.5, 5, 10]) if (m * p >= v) return m * p
   return 10 * p
-}
-
-// A bar anchored to the baseline with only its top corners rounded.
-function roundedTop(x: number, y: number, w: number, h: number, r: number): string {
-  return `M${x},${y + h} V${y + r} Q${x},${y} ${x + r},${y} H${x + w - r} Q${x + w},${y} ${x + w},${y + r} V${y + h} Z`
 }
 
 function DayTable({ days }: { days: UsageDay[] }): JSX.Element {

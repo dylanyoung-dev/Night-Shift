@@ -266,7 +266,19 @@ export function checksDue(known: { sha: string; at: number; items: { state: stri
 // Status of each pull request URL. Results stay fresh for 30 s unless refresh is set. The pull requests
 // themselves come in one call for up to 40; checks cost a few calls each (fine-grained tokens), so they're
 // only asked for when checksDue says so. live is for the ticket that's open, whose checks are watched.
-export async function fetchPrStatuses(token: string | null, urls: string[], refresh = false, live = false): Promise<{ statuses: Record<string, PrStatus>; error?: string }> {
+// The same question asked again while the first is still out (two machines, or a screen asking twice)
+// gets the first one's answer instead of a second round of GitHub calls.
+const asking = new Map<string, Promise<{ statuses: Record<string, PrStatus>; error?: string }>>()
+export function fetchPrStatuses(token: string | null, urls: string[], refresh = false, live = false): Promise<{ statuses: Record<string, PrStatus>; error?: string }> {
+  const key = `${refresh}|${live}|${[...new Set(urls)].sort().join(' ')}`
+  const going = asking.get(key)
+  if (going) return going
+  const p = askPrStatuses(token, urls, refresh, live).finally(() => asking.delete(key))
+  asking.set(key, p)
+  return p
+}
+
+async function askPrStatuses(token: string | null, urls: string[], refresh: boolean, live: boolean): Promise<{ statuses: Record<string, PrStatus>; error?: string }> {
   // A new token may have more access: ask GitHub for everything again.
   if (token !== lastToken) {
     lastToken = token

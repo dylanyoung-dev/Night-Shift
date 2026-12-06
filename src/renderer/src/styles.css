@@ -1568,6 +1568,17 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .u-chart .daychart .dot { stroke: var(--surface); }
 .u-chart .daychart .grid { stroke: var(--line-soft); }
 .daychart svg.hovering .bar { opacity: .4; }
+/* Flowing charts: smooth areas with a soft gradient under a 2px line. */
+.daychart .stop-s1 { stop-color: var(--cat-1); }
+.daychart .stop-s2 { stop-color: var(--cat-2); }
+.daychart .line { stroke-width: 2.25px; }
+.daychart .flow-line { fill: none; stroke-width: 2.25px; stroke-linejoin: round; stroke-linecap: round; }
+.daychart .flow-line.s1 { stroke: var(--cat-1); }
+.daychart .flow-line.s2 { stroke: var(--cat-2); }
+.daychart .flow-dot { stroke: var(--surface); stroke-width: 2px; }
+.daychart .flow-dot.s1 { fill: var(--cat-1); }
+.daychart .flow-dot.s2 { fill: var(--cat-2); }
+.flow-legend { margin-top: -6px; }
 .daychart svg.hovering .bar.on { opacity: 1; }
 .daychart .avg-line { stroke: var(--line-hover); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .daychart .avg-label { fill: var(--text-3); font-family: inherit; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; }

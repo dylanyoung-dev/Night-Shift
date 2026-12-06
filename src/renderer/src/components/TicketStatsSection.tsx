@@ -1,6 +1,7 @@
-import { useEffect, useLayoutEffect, useRef, useState } from 'react'
+import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { TicketBucket, TicketStats } from '../../../shared/types'
 import { fmt } from './UsageView'
+import { smoothBand, smoothLine, type Pt } from './chartCurve'
 
 const dayLabel = (d: string, opts: Intl.DateTimeFormatOptions): string => new Date(`${d}T12:00:00`).toLocaleDateString([], opts)
 const one = (n: number): string => (n >= 10 ? String(Math.round(n)) : n.toFixed(1).replace(/\.0$/, ''))
@@ -171,6 +172,7 @@ function niceMax(v: number): number {
 // One 2px line with a dot per day or week. An average leaves a gap where no tickets had agent runs.
 function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'day' | 'week' }): JSX.Element {
   const wrapRef = useRef<HTMLDivElement>(null)
+  const gid = useId().replace(/:/g, '')
   const [width, setWidth] = useState(800)
   const [hover, setHover] = useState<number | null>(null)
   useLayoutEffect(() => {
@@ -195,19 +197,20 @@ function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'da
   const ticks = [0, max / 2, max]
   const labelEvery = Math.ceil(points.length / Math.max(2, Math.floor(plotW / 70)))
 
-  // Consecutive values make one segment; a missing average breaks the line.
-  const segments: string[] = []
-  let seg = ''
+  // Consecutive values make one smooth segment; a missing average breaks the line.
+  const runs: Pt[][] = []
+  let run: Pt[] = []
   vals.forEach((v, i) => {
     if (v === null) {
-      if (seg) segments.push(seg)
-      seg = ''
+      if (run.length) runs.push(run)
+      run = []
       return
     }
-    seg += `${seg ? 'L' : 'M'}${x(i)},${y(v)} `
+    run.push([x(i), y(v)])
   })
-  if (seg) segments.push(seg)
-  const area = !isAverage(m) && segments[0] ? `${segments[0]}L${x(points.length - 1)},${y(0)} L${x(0)},${y(0)} Z` : null
+  if (run.length) runs.push(run)
+  const segments = runs.map(smoothLine)
+  const area = !isAverage(m) && runs[0] ? smoothBand(runs[0], runs[0].map(([px]) => [px, y(0)] as Pt)) : null
 
   // A dashed average line for counts (not for measures that are averages already).
   const avg = !isAverage(m) && points.length ? vals.reduce<number>((sum, v) => sum + (v ?? 0), 0) / points.length : 0
@@ -228,6 +231,12 @@ function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'da
       }}
     >
       <svg width={width} height={H} role="img" aria-label={`${label} per ${unit}, ${points.length} points${avg > 0 ? `, average ${one(avg)}` : ''}`}>
+        <defs>
+          <linearGradient id={`${gid}-fill`} x1="0" x2="0" y1="0" y2="1">
+            <stop offset="0%" className="stop-s1" stopOpacity={0.4} />
+            <stop offset="100%" className="stop-s1" stopOpacity={0.04} />
+          </linearGradient>
+        </defs>
         {ticks.map((t) => (
           <g key={t}>
             <line x1={pad.l} x2={pad.l + plotW} y1={y(t)} y2={y(t)} className="grid" />
@@ -243,7 +252,7 @@ function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'da
             </text>
           ) : null
         )}
-        {area && <path d={area} className="line-area" />}
+        {area && <path d={area} fill={`url(#${gid}-fill)`} />}
         {avg > 0 && (
           <g>
             <line x1={pad.l} x2={pad.l + plotW} y1={y(avg)} y2={y(avg)} className="avg-line" />
@@ -257,7 +266,7 @@ function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'da
         ))}
         {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={pad.t + plotH} className="crosshair" />}
         {vals.map((v, i) =>
-          v === null || (points.length > 40 && hover !== i) ? null : (
+          v === null || (points.length > 14 && hover !== i) ? null : (
             <circle key={points[i].key} cx={x(i)} cy={y(v)} r={hover === i ? 5 : 3.5} className="dot" />
           )
         )}

@@ -177,3 +177,11 @@ describe('fetchPrStatuses', () => {
     expect(r.statuses[urls(1)[0]].checks.items.map((c) => c.name)).toEqual(['build'])
   })
 })
+
+describe('asking twice at once', () => {
+  it('shares one round of GitHub calls between identical requests in flight', async () => {
+    const [a, b] = await Promise.all([github.fetchPrStatuses('t', urls(1, 2), true, true), github.fetchPrStatuses('t', urls(2, 1), true, true)])
+    expect(gh.calls.filter((c) => c.path === '/graphql' && !c.ifNoneMatch)).toHaveLength(2) // PRs, then the (refused) checks query
+    expect(a).toBe(b)
+  })
+})
