@@ -735,7 +735,7 @@ export interface NightShiftApi {
   getIssueDetail?(issueId: string): Promise<IssueDetail | { error: string }>
   syncIssue?(issueId: string): Promise<{ ok: true } | { error: string }> // re-read one ticket from Linear onto the board
   getIssueRelations?(issueId: string): Promise<IssueRelation[] | { error: string }>
-  getPrStatuses?(urls: string[], refresh?: boolean): Promise<{ statuses: Record<string, PrStatus>; error?: string }>
+  getPrStatuses?(urls: string[], refresh?: boolean, live?: boolean): Promise<{ statuses: Record<string, PrStatus>; error?: string }>
   mergePr?(url: string): Promise<{ ok: true } | { error: string }> // merge with the repo's method and delete the remote branch
   cancelPrChecks?(url: string): Promise<{ ok: true; cancelled: number; other: number } | { error: string }> // cancel the PR's running GitHub Actions runs
   getPrFiles?(url: string): Promise<PrFiles | { error: string }> // changed files and diffs, for the Code review tab

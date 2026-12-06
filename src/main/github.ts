@@ -6,12 +6,27 @@ import { log } from './log'
 
 const PR_URL = /^https:\/\/github\.com\/([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+)\/pull\/(\d+)/
 const FRESH_MS = 30_000
+const SHARED_MS = 5_000
 const cache = new Map<string, { at: number; status: PrStatus }>()
 
 const NO_TOKEN = 'Add a GitHub token in Settings › GitHub to see pull request checks and merge from here.'
 
+// GitHub's hourly allowance is per user, shared with everything else using their tokens (the agents'
+// gh CLI too). Once it says the allowance is used up, nothing is asked until it resets: asking anyway
+// gets nothing and keeps the allowance at zero.
+let pausedUntil = 0
+export class RateLimited extends Error {}
+const clock = (ms: number): string => new Date(ms).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })
+const pausedText = (): string => `GitHub's rate limit is used up until ${clock(pausedUntil)}. Night Shift will ask again then.`
+
+// GET answers by path, with their ETag. Asking "changed since?" costs nothing from the allowance when
+// the answer is no (304), so polling checks that haven't moved is free.
+const etags = new Map<string, { etag: string; json: Record<string, unknown> }>()
+
 async function api(token: string | null, method: string, path: string, body?: unknown): Promise<unknown> {
   if (!token) throw new Error(NO_TOKEN)
+  if (Date.now() < pausedUntil) throw new RateLimited(pausedText())
+  const known = method === 'GET' ? etags.get(path) : undefined
   const res = await fetch(`https://api.github.com${path}`, {
     method,
     headers: {
@@ -19,18 +34,33 @@ async function api(token: string | null, method: string, path: string, body?: un
       Accept: 'application/vnd.github+json',
       'X-GitHub-Api-Version': '2022-11-28',
       'User-Agent': 'night-shift',
+      ...(known ? { 'If-None-Match': known.etag } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {})
     },
     body: body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(30_000)
   })
+  if (res.status === 304 && known) return known.json
   const text = await res.text()
   const json = text ? (JSON.parse(text) as Record<string, unknown>) : {}
   if (!res.ok) log.warn(`github: ${method} ${path} → ${res.status} ${String(json.message ?? res.statusText)} (scopes: ${res.headers.get('x-oauth-scopes') ?? 'n/a'})`)
+  if ((res.status === 403 || res.status === 429) && (res.headers.get('x-ratelimit-remaining') === '0' || /rate limit/i.test(String(json.message ?? '')))) {
+    const reset = Number(res.headers.get('x-ratelimit-reset')) * 1000
+    const retry = Number(res.headers.get('retry-after')) * 1000
+    pausedUntil = Math.max(pausedUntil, reset > Date.now() ? reset : Date.now() + (retry > 0 ? retry : 60_000))
+    log.warn(`github: rate limit used up; not asking GitHub again until ${new Date(pausedUntil).toISOString()}`)
+    throw new RateLimited(pausedText())
+  }
   if (res.status === 401) throw new Error('GitHub turned down the token. Check it in Settings › GitHub.')
   if (!res.ok) throw new Error(`GitHub: ${String(json.message ?? res.statusText)}`)
   const errors = json.errors as { message: string }[] | undefined
   if (errors?.length && !json.data) throw new Error(`GitHub: ${errors[0].message}`)
+  const etag = res.headers.get('etag')
+  if (method === 'GET' && etag) {
+    etags.delete(path)
+    etags.set(path, { etag, json })
+    if (etags.size > 500) etags.delete(etags.keys().next().value as string)
+  }
   return json
 }
 
@@ -169,6 +199,13 @@ async function gql<T>(token: string | null, batch: Wanted[], body: (w: Wanted) =
 // Checks for one commit through the REST API: the fallback when GraphQL won't give them. Fine-grained
 // tokens can't read check runs at all, so GitHub Actions jobs (Actions: Read) stand in for them, plus
 // commit statuses (Commit statuses: Read) from services like Vercel.
+// A refused call leaves that part out, except running out of allowance: then the whole answer would be
+// wrong, so the error goes up and the checks already known are kept.
+const orNull = (err: Error): null => {
+  if (err instanceof RateLimited) throw err
+  return null
+}
+
 async function restChecks(token: string | null, w: Wanted, sha: string): Promise<FoundCheck[]> {
   const repo = `/repos/${encodeURIComponent(w.owner)}/${encodeURIComponent(w.name)}`
   const items: FoundCheck[] = []
@@ -177,6 +214,7 @@ async function restChecks(token: string | null, w: Wanted, sha: string): Promise
   const runs = checkRunsRefused
     ? null
     : ((await api(token, 'GET', `${repo}/commits/${sha}/check-runs?per_page=100`).catch((err: Error) => {
+        if (err instanceof RateLimited) throw err
         if (/not accessible|forbidden/i.test(err.message)) {
           checkRunsRefused = true
           log.info('github: this token cannot read check runs (normal for fine-grained tokens); using GitHub Actions and commit statuses from now on')
@@ -186,10 +224,10 @@ async function restChecks(token: string | null, w: Wanted, sha: string): Promise
   for (const c of runs?.check_runs ?? []) items.push(checkOf({ __typename: 'CheckRun', name: c.name, status: (c.status ?? '').toUpperCase(), conclusion: (c.conclusion ?? '').toUpperCase(), detailsUrl: c.details_url ?? c.html_url, startedAt: c.started_at }))
   let via = `check runs ${items.length}`
   if (!items.length) {
-    const wf = (await api(token, 'GET', `${repo}/actions/runs?head_sha=${sha}&per_page=50`).catch(() => null)) as { workflow_runs?: { id: number; name: string; status: string; conclusion: string | null; html_url: string; run_started_at?: string | null }[] } | null
+    const wf = (await api(token, 'GET', `${repo}/actions/runs?head_sha=${sha}&per_page=50`).catch(orNull)) as { workflow_runs?: { id: number; name: string; status: string; conclusion: string | null; html_url: string; run_started_at?: string | null }[] } | null
     const found: { workflow: string; job: { name: string; status: string; conclusion: string | null; html_url: string; started_at?: string | null } }[] = []
     for (const run of wf?.workflow_runs ?? []) {
-      const jobs = (await api(token, 'GET', `${repo}/actions/runs/${run.id}/jobs?per_page=100`).catch(() => null)) as { jobs?: { name: string; status: string; conclusion: string | null; html_url: string; started_at?: string | null }[] } | null
+      const jobs = (await api(token, 'GET', `${repo}/actions/runs/${run.id}/jobs?per_page=100`).catch(orNull)) as { jobs?: { name: string; status: string; conclusion: string | null; html_url: string; started_at?: string | null }[] } | null
       for (const job of jobs?.jobs?.length ? jobs.jobs : [{ ...run, started_at: run.run_started_at }]) found.push({ workflow: run.name, job })
     }
     // Different workflows can have jobs with the same name ("Build, lint, typecheck, test"); those are
@@ -203,19 +241,39 @@ async function restChecks(token: string | null, w: Wanted, sha: string): Promise
     via += `, actions ${items.length}`
   }
   const before = items.length
-  const st = (await api(token, 'GET', `${repo}/commits/${sha}/status`).catch(() => null)) as { statuses?: Record<string, string | null>[] } | null
+  const st = (await api(token, 'GET', `${repo}/commits/${sha}/status`).catch(orNull)) as { statuses?: Record<string, string | null>[] } | null
   for (const c of st?.statuses ?? []) items.push(checkOf({ __typename: 'StatusContext', context: c.context, state: (c.state ?? '').toUpperCase(), targetUrl: c.target_url, createdAt: c.created_at }))
   log.info(`github: #${w.number} checks via REST: ${via}, statuses ${items.length - before}`)
   return items
 }
 
-// Status of each pull request URL. Results stay fresh for 30 s unless refresh is set.
-export async function fetchPrStatuses(token: string | null, urls: string[], refresh = false): Promise<{ statuses: Record<string, PrStatus>; error?: string }> {
+// Checks per pull request, with the commit they belong to and when they were read. The board only
+// needs them again when something can have changed: a new commit, or checks still running.
+const knownChecks = new Map<string, { sha: string; at: number; items: FoundCheck[] }>()
+const LIVE_CHECKS_MS = 20_000 // the ticket that's open: checks that may still change, read again this often
+const BOARD_CHECKS_MS = 5 * 60_000 // every other ticket: running checks, read again this often
+
+// Whether a pull request's checks need asking for. Finished checks on the same commit never change
+// (short of someone re-running them, which the open ticket picks up within a minute).
+export function checksDue(known: { sha: string; at: number; items: { state: string }[] } | undefined, sha: string, live: boolean, now = Date.now()): boolean {
+  if (!known || known.sha !== sha) return true
+  const age = now - known.at
+  const running = known.items.some((c) => c.state === 'pending')
+  if (live) return age >= (running ? LIVE_CHECKS_MS : 60_000)
+  return running && age >= BOARD_CHECKS_MS
+}
+
+// Status of each pull request URL. Results stay fresh for 30 s unless refresh is set. The pull requests
+// themselves come in one call for up to 40; checks cost a few calls each (fine-grained tokens), so they're
+// only asked for when checksDue says so. live is for the ticket that's open, whose checks are watched.
+export async function fetchPrStatuses(token: string | null, urls: string[], refresh = false, live = false): Promise<{ statuses: Record<string, PrStatus>; error?: string }> {
   // A new token may have more access: ask GitHub for everything again.
   if (token !== lastToken) {
     lastToken = token
     checkRunsRefused = false
     graphqlChecksRefused = false
+    etags.clear()
+    knownChecks.clear()
   }
   const out: Record<string, PrStatus> = {}
   let error: string | undefined
@@ -224,7 +282,9 @@ export async function fetchPrStatuses(token: string | null, urls: string[], refr
     const m = PR_URL.exec(url)
     if (!m) continue
     const hit = cache.get(url)
-    if (hit && !refresh && Date.now() - hit.at < FRESH_MS) out[url] = hit.status
+    // Even a forced refresh takes an answer from the last few seconds: with remotes asking through the
+    // host, two machines refreshing the same PR at once share one GitHub call.
+    if (hit && Date.now() - hit.at < (refresh ? SHARED_MS : FRESH_MS)) out[url] = hit.status
     else wanted.push({ url, owner: m[1], name: m[2], number: Number(m[3]) })
   }
   for (let i = 0; i < wanted.length; i += 40) {
@@ -239,7 +299,6 @@ export async function fetchPrStatuses(token: string | null, urls: string[], refr
     }
     const data = reply.data ?? {}
     const missing = batch.filter((_w, j) => !data[`p${j}`]?.pullRequest)
-    log.info(`github: asked for ${batch.length} pull requests, got ${batch.length - missing.length}`)
     if (missing.length) {
       const first = reply.errors?.[0]
       const repoName = `${missing[0].owner}/${missing[0].name}`
@@ -249,32 +308,40 @@ export async function fetchPrStatuses(token: string | null, urls: string[], refr
           : `GitHub: ${first.message}`
     }
 
-    // 2. Their checks, in a separate call; per pull request through REST if GraphQL refuses.
+    // 2. Their checks, only where due: in one GraphQL call, or per pull request through REST if GraphQL refuses.
+    const shaOf = (w: Wanted): string => data[`p${batch.indexOf(w)}`]?.pullRequest?.headRefOid ?? ''
     const found = batch.filter((_w, j) => data[`p${j}`]?.pullRequest)
-    const checks = new Map<string, FoundCheck[]>()
-    if (found.length) {
-      const cr = graphqlChecksRefused ? ({} as GqlReply<{ pullRequest: RawPr | null }>) : await gql<{ pullRequest: RawPr | null }>(token, found, (w) => `pullRequest(number: ${w.number}) { ${CHECK_FIELDS} }`).catch((err: Error) => {
+    const due = found.filter((w) => checksDue(knownChecks.get(w.url), shaOf(w), live))
+    log.info(`github: asked for ${batch.length} pull requests, got ${found.length}; checks for ${due.length}${live ? ' (open ticket)' : ''}`)
+    if (due.length) {
+      const cr = graphqlChecksRefused ? ({} as GqlReply<{ pullRequest: RawPr | null }>) : await gql<{ pullRequest: RawPr | null }>(token, due, (w) => `pullRequest(number: ${w.number}) { ${CHECK_FIELDS} }`).catch((err: Error) => {
         log.warn(`github: checks query failed: ${err.message}`)
         return {} as GqlReply<{ pullRequest: RawPr | null }>
       })
       // A fine-grained token is refused here every time; after the first no, go straight to REST.
       if (cr.errors?.some((e) => e.type === 'FORBIDDEN')) graphqlChecksRefused = true
-      for (const [j, w] of found.entries()) {
+      for (const [j, w] of due.entries()) {
         // GitHub answers in part when it refuses some checks: those come back as null. A list with
         // gaps isn't the pull request's checks, so REST is asked instead.
         const nodes = cr.data?.[`p${j}`]?.pullRequest?.commits?.nodes?.[0]?.commit?.statusCheckRollup?.contexts?.nodes
-        if (nodes && nodes.every(Boolean)) checks.set(w.url, nodes.map((n) => checkOf(n)))
-        else {
-          const sha = data[`p${batch.indexOf(w)}`]?.pullRequest?.headRefOid
-          checks.set(w.url, sha ? await restChecks(token, w, sha) : [])
+        const sha = shaOf(w)
+        try {
+          const items = nodes && nodes.every(Boolean) ? nodes.map((n) => checkOf(n)) : sha ? await restChecks(token, w, sha) : []
+          knownChecks.set(w.url, { sha, at: Date.now(), items })
+        } catch (err) {
+          // Out of allowance part way: keep what's known and say why it isn't fresher.
+          if (!(err instanceof RateLimited)) throw err
+          error = err.message
+          break
         }
       }
     }
+    if (knownChecks.size > 300) for (const k of [...knownChecks.keys()].slice(0, knownChecks.size - 300)) knownChecks.delete(k)
 
     batch.forEach((w, j) => {
       const repo = data[`p${j}`]
       if (!repo?.pullRequest) return
-      const status = statusOf(repo, repo.pullRequest, uniqueChecks(checks.get(w.url) ?? []))
+      const status = statusOf(repo, repo.pullRequest, uniqueChecks(knownChecks.get(w.url)?.items ?? []))
       cache.set(w.url, { at: Date.now(), status })
       out[w.url] = status
     })
@@ -350,9 +417,10 @@ export async function cancelPrChecks(token: string | null, url: string): Promise
     throw new Error(/not accessible|forbidden|403/i.test(firstError) ? "GitHub won't let this token cancel runs. Give it Actions: Read and write in Settings › GitHub." : firstError)
   }
   // Statuses still pending after this come from other apps.
-  const st = (await api(token, 'GET', `${repo}/commits/${sha}/status`).catch(() => null)) as { statuses?: { state: string }[] } | null
+  const st = (await api(token, 'GET', `${repo}/commits/${sha}/status`).catch(orNull)) as { statuses?: { state: string }[] } | null
   const other = (st?.statuses ?? []).filter((s) => s.state === 'pending').length
   cache.delete(url)
+  knownChecks.delete(url) // cancelled runs change the checks
   return { cancelled, other }
 }
 

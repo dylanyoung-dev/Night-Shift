@@ -37,6 +37,7 @@ export interface HostOps {
   ticketStats(days: number, projectId: string | null, refresh?: boolean): Promise<unknown>
   ticketCost(issueId: string): Promise<unknown>
   ticketCostDetail(issueId: string): Promise<unknown>
+  githubPrs(urls: string[], refresh: boolean, live: boolean): Promise<unknown>
   limits(): unknown
   checkLimits(): Promise<unknown>
 }
@@ -347,6 +348,13 @@ export class HostServer {
     if (m === 'GET' && path === '/v1/ticket-stats') return send(200, await ops.ticketStats(days, url.searchParams.get('projectId'), url.searchParams.get('refresh') === '1'))
     if (m === 'GET' && path === '/v1/ticket-cost') return send(200, await ops.ticketCost(url.searchParams.get('issueId') ?? ''))
     if (m === 'GET' && path === '/v1/ticket-cost-detail') return send(200, await ops.ticketCostDetail(url.searchParams.get('issueId') ?? ''))
+    // Pull request status for remotes, with the host's GitHub token, so every machine shares one set of
+    // GitHub calls (and the host's caches) instead of each polling GitHub on its own.
+    if (m === 'POST' && path === '/v1/github/prs') {
+      const b = (await readJson(req)) as { urls?: unknown; refresh?: unknown; live?: unknown }
+      const urls = (Array.isArray(b.urls) ? b.urls : []).filter((u): u is string => typeof u === 'string')
+      return send(200, await ops.githubPrs(urls, b.refresh === true, b.live === true))
+    }
     if (m === 'GET' && path === '/v1/limits') return send(200, ops.limits() ?? null)
     if (m === 'POST' && path === '/v1/limits/check') return send(200, (await ops.checkLimits()) ?? null)
     send(404, { error: `No such route: ${m} ${path}` })

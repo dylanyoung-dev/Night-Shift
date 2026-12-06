@@ -666,7 +666,7 @@ function ReviewBox({ url, commitId, drafts, onSent, onOpen }: { url: string; com
         setNote({ ok: true, text: `${event === 'APPROVE' ? 'Approved' : event === 'REQUEST_CHANGES' ? 'Changes requested' : 'Review posted'}${n}.` })
         setBody('')
         onSent()
-        void refreshPrs([url], true)
+        void refreshPrs([url], true, true)
       }
     } catch (err) {
       setNote({ ok: false, text: (err as Error).message })

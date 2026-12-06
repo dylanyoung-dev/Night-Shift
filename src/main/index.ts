@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, No
 import { hostname } from 'os'
 import { basename, dirname, join } from 'path'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'fs'
-import type { BoardData, HostMachineSettings, ImportGroupKey, IssueUpdate, LinearIssue, LinearState, PrDraftComment, RemoteTarget, Run, SaveConflict, Settings, SettingsUpdate, SharedSettings, StepSet, StepsFile, TicketCost } from '../shared/types'
+import type { BoardData, HostMachineSettings, ImportGroupKey, IssueUpdate, LinearIssue, LinearState, PrDraftComment, PrStatus, RemoteTarget, Run, SaveConflict, Settings, SettingsUpdate, SharedSettings, StepSet, StepsFile, TicketCost } from '../shared/types'
 import { ASK_AGENT_ACTION, CLAUDE_RUN_FLAGS, globalRunKey, isActiveRun } from '../shared/types'
 import { getGithubToken, getLinearKey, getSettings, migrateLooseSecrets, updateSettings } from './settings'
 import { addComment, addLabelByName, fetchIssue, fetchIssues, fetchStates, fetchTeamMeta, moveIssue, removeLabelByName, updateIssue, fetchIssueDetail, fetchIssueRelations, fetchLinearImage, fetchIssueStates, editIssueText, currentDocument, sameText, editDocument, uploadToLinear, attachToIssue } from './linear'
@@ -511,6 +511,7 @@ const ops: HostOps = {
   ticketStats: (days, projectId, refresh) => ticketStatsHere(days, projectId, refresh),
   ticketCost: (issueId) => ticketCostHere(issueId),
   ticketCostDetail: (issueId) => ticketCostDetail(runner.list(), issueId),
+  githubPrs: (urls, refresh, live) => githubPrsHere(urls, refresh, live),
   limits: () => getLimits(),
   checkLimits: () => checkLimits(getSettings().repoPath)
 }
@@ -595,6 +596,16 @@ function noteWaiting(runs: Run[], initial = false): void {
 
 // A host call from the window; errors become { error } like local calls, or a thrown Error for the
 // screens that expect one (usage, limits).
+// Pull requests: only ones linked to a ticket on the board.
+const boardPrs = (): Set<string> => new Set(board.issues.flatMap((i) => i.pullRequests.map((p) => p.url)))
+async function githubPrsHere(urls: string[], refresh: boolean, live: boolean): Promise<{ statuses: Record<string, PrStatus>; error?: string }> {
+  const known = boardPrs()
+  try {
+    return await fetchPrStatuses(getGithubToken(), urls.filter((u) => known.has(u)), refresh, live)
+  } catch (err) {
+    return { statuses: {}, error: (err as Error).message }
+  }
+}
 async function viaHost<T>(method: string, path: string, body?: unknown): Promise<T | { error: string }> {
   return remote.call<T>(method, path, body)
 }
@@ -976,16 +987,15 @@ function registerIpc(): void {
       return { error: `Linear: ${(err as Error).message}` }
     }
   })
-  // Pull requests: only ones linked to a ticket on the board.
-  const boardPrs = (): Set<string> => new Set(board.issues.flatMap((i) => i.pullRequests.map((p) => p.url)))
-  ipcMain.handle('github:prs', async (_e, urls: unknown, refresh?: boolean) => {
-    const known = boardPrs()
-    const list = (Array.isArray(urls) ? urls : []).filter((u): u is string => typeof u === 'string' && known.has(u))
-    try {
-      return await fetchPrStatuses(getGithubToken(), list, Boolean(refresh))
-    } catch (err) {
-      return { statuses: {}, error: (err as Error).message }
-    }
+  ipcMain.handle('github:prs', async (_e, urls: unknown, refresh?: boolean, live?: boolean) => {
+    const list = (Array.isArray(urls) ? urls : []).filter((u): u is string => typeof u === 'string' && boardPrs().has(u))
+    if (!remoteMode()) return githubPrsHere(list, Boolean(refresh), Boolean(live))
+    // A remote asks the host, so the machines share one set of GitHub calls. Only when the host can't
+    // answer (no token there, or an older Night Shift) does this machine ask GitHub with its own token.
+    const r = await viaHost<{ statuses: Record<string, unknown>; error?: string }>('POST', '/github/prs', { urls: list, refresh: Boolean(refresh), live: Boolean(live) })
+    const hostFailed = 'error' in r && !('statuses' in r && Object.keys(r.statuses).length)
+    if (hostFailed && getGithubToken() && !/rate limit/i.test(r.error ?? '')) return githubPrsHere(list, Boolean(refresh), Boolean(live))
+    return 'statuses' in r ? r : { statuses: {}, error: r.error }
   })
   ipcMain.handle('github:cancelChecks', async (_e, url: unknown) => {
     if (typeof url !== 'string' || !boardPrs().has(url)) return { error: 'That pull request is not linked to a ticket on the board.' }

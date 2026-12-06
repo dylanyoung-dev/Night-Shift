@@ -2,10 +2,15 @@ import { useEffect, useReducer } from 'react'
 import type { LinearIssue, PrStatus } from '../../shared/types'
 
 // Live pull request status from GitHub (checks, conflicts, reviews) for the cards and the panel.
-// One poller (usePrPolling, in App) refreshes every open PR on the board each minute, when the set of
-// PRs changes, and when the window comes back into focus; cards and the panel just read the store.
+// The board poller (usePrPolling, in App) asks about every open PR on the board once a minute while
+// Night Shift has focus, every 5 minutes when it doesn't: one GitHub call for all of them, with checks
+// only for PRs with a new commit or checks still running (see checksDue in main). The ticket that's
+// open is watched closely (usePrWatch): its checks every 20 s while they run.
 
 const POLL_MS = 60_000
+const AWAY_POLL_MS = 5 * 60_000
+const WATCH_MS = 20_000
+let lastBoardPoll = 0
 let statuses: Record<string, PrStatus> = {}
 let error: string | null = null
 let loading = false
@@ -25,12 +30,13 @@ function useStore(): void {
 const live = (issues: LinearIssue[]): string[] =>
   [...new Set(issues.flatMap((i) => i.pullRequests.filter((p) => p.status !== 'merged' && p.status !== 'closed').map((p) => p.url)))].sort()
 
-export async function refreshPrs(urls: string[], force = false): Promise<void> {
+// live: fresh checks too (the open ticket); otherwise checks only where they can have changed.
+export async function refreshPrs(urls: string[], force = false, live = false): Promise<void> {
   if (!urls.length || !window.nightShift.getPrStatuses) return
   loading = true
   notify()
   try {
-    const r = await window.nightShift.getPrStatuses(urls, force)
+    const r = await window.nightShift.getPrStatuses(urls, force, live)
     const fresh = Object.fromEntries(Object.entries(r.statuses).filter(([u, s]) => !keepLocal(u, s)))
     statuses = { ...statuses, ...fresh }
     error = r.error ?? null
@@ -48,20 +54,45 @@ export function usePrPolling(issues: LinearIssue[]): void {
     const urls = key ? key.split('\n') : []
     boardUrls = urls
     if (!urls.length) return
-    void refreshPrs(urls)
-    const t = setInterval(() => void refreshPrs(urls), POLL_MS)
+    const poll = (): void => {
+      lastBoardPoll = Date.now()
+      void refreshPrs(urls)
+    }
+    poll()
+    const t = setInterval(() => {
+      if (document.hasFocus() || Date.now() - lastBoardPoll >= AWAY_POLL_MS - 1_000) poll()
+    }, POLL_MS)
     // While GitHub is still working out whether a PR can merge ("unknown"), look again sooner.
     const soon = setInterval(() => {
       const unsure = urls.filter((u) => statuses[u]?.state === 'open' && statuses[u]?.merge === 'unknown')
       if (unsure.length && !loading) void refreshPrs(unsure, true)
     }, 10_000)
-    const onFocus = (): void => void refreshPrs(urls)
+    // Back after a while away: catch up now rather than at the next tick.
+    const onFocus = (): void => {
+      if (Date.now() - lastBoardPoll >= POLL_MS) poll()
+    }
     window.addEventListener('focus', onFocus)
     return () => {
       clearInterval(t)
       clearInterval(soon)
       window.removeEventListener('focus', onFocus)
     }
+  }, [key])
+}
+
+// Watches the open ticket's PRs: fresh checks when it opens, then every 20 s while Night Shift has
+// focus and a PR's checks are still running (finished checks are looked at once a minute, in case
+// someone re-runs them). Main skips checks that aren't due, so a quiet PR costs one cheap call.
+export function usePrWatch(urls: string[]): void {
+  const key = [...new Set(urls)].sort().join(' ')
+  useEffect(() => {
+    const list = key ? key.split(' ') : []
+    if (!list.length) return
+    void refreshPrs(list, true, true)
+    const t = setInterval(() => {
+      if (document.hasFocus() && !list.some((u) => merging.has(u))) void refreshPrs(list, true, true)
+    }, WATCH_MS)
+    return () => clearInterval(t)
   }, [key])
 }
 
@@ -110,7 +141,7 @@ export async function mergePullRequest(url: string): Promise<string | null> {
   }
   mergedHere.set(url, Date.now())
   notify()
-  void refreshPrs([url], true)
+  void refreshPrs([url], true, true)
   // Merging moves the base branch, so other PRs may now conflict. GitHub works that out in the
   // background (reporting "unknown" for a few seconds), so check them all now and twice more.
   const others = (): string[] => boardUrls.filter((u) => u !== url)
@@ -123,8 +154,8 @@ export async function mergePullRequest(url: string): Promise<string | null> {
 export async function stopPrChecks(url: string): Promise<{ ok: boolean; text: string }> {
   if (!window.nightShift.cancelPrChecks) return { ok: false, text: 'Restart Night Shift to stop checks from here.' }
   const r = await window.nightShift.cancelPrChecks(url)
-  await refreshPrs([url], true)
-  setTimeout(() => void refreshPrs([url], true), 8_000) // GitHub takes a few seconds to mark them cancelled
+  await refreshPrs([url], true, true)
+  setTimeout(() => void refreshPrs([url], true, true), 8_000) // GitHub takes a few seconds to mark them cancelled
   if ('error' in r) return { ok: false, text: r.error }
   const parts = [r.cancelled ? `Cancelled ${r.cancelled} GitHub Actions ${r.cancelled === 1 ? 'run' : 'runs'}.` : 'No GitHub Actions runs were going.']
   if (r.other) parts.push(`${r.other} ${r.other === 1 ? 'check comes' : 'checks come'} from another app (like Vercel) and can't be stopped from here.`)

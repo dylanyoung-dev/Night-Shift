@@ -1,6 +1,6 @@
 import { useEffect, useState } from 'react'
 import type { LinearPullRequest } from '../../../shared/types'
-import { canMerge, isMerging, mergePullRequest, prProblem, refreshPrs, stopPrChecks, usePrStatus } from '../prStatus'
+import { canMerge, isMerging, mergePullRequest, prProblem, stopPrChecks, usePrStatus, usePrWatch } from '../prStatus'
 import { ChecksIcon } from './PrChip'
 import { PullRequestIcon } from './LinearIcons'
 
@@ -46,8 +46,8 @@ function PrRow({ pr, openUrl }: { pr: LinearPullRequest; openUrl(url: string): v
     setMergeError(null)
     setStopNote(null)
   }, [pr.url])
-  // Fresh numbers when the panel opens on this ticket.
-  useEffect(() => void refreshPrs([pr.url], true), [pr.url])
+  // Fresh numbers when the panel opens on this ticket, and its checks watched while it's open.
+  usePrWatch([pr.url])
 
   const problem = status ? prProblem(status) : null
   const failing = status?.checks.items.filter((c) => c.state === 'failure') ?? []

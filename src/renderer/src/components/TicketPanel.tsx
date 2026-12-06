@@ -97,7 +97,7 @@ export default function TicketPanel(props: Props): JSX.Element {
     try {
       const [synced] = await Promise.all([
         window.nightShift.syncIssue?.(issue.id) ?? Promise.resolve({ ok: true as const }),
-        refreshPrs(issue.pullRequests.map((p) => p.url), true)
+        refreshPrs(issue.pullRequests.map((p) => p.url), true, true)
       ])
       if (synced && 'error' in synced) setRefreshError(synced.error)
       if (linear || d) reload()
