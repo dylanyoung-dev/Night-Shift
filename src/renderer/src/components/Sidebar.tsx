@@ -1,4 +1,5 @@
-import type { LinearProject, NightShiftProject } from '../../../shared/types'
+import type { NightShiftProject } from '../../../shared/types'
+import { ProjectMark } from './ProjectMark'
 import { Icon, type IconName } from './Icons'
 
 export type View = 'board' | 'agents' | 'automations' | 'steps' | 'runs' | 'usage' | 'settings' | 'projects'
@@ -10,9 +11,8 @@ interface Props {
   needsYou: number
   teamKey?: string
   projects: NightShiftProject[]
-  linearProjects: LinearProject[] // for each project's color
-  activeProjectId: string | null
-  onProject(id: string | null): void
+  activeProjectIds: string[] // empty = all of the team
+  onProject(id: string | null, add: boolean): void // add: Ctrl/Cmd+click, shown beside the others
   onManageProjects(): void
   wide: boolean // full sidebar; otherwise the icon rail
   runner: { name: string; busy: number; slots: number } // "Local runner · 1 of 3 busy", or the host in remote mode
@@ -63,14 +63,16 @@ export default function Sidebar({
   needsYou,
   teamKey,
   projects,
-  linearProjects,
-  activeProjectId,
+  activeProjectIds,
   onProject,
   onManageProjects,
   wide,
   runner
 }: Props): JSX.Element {
-  const colorOf = (p: NightShiftProject): string => linearProjects.find((lp) => lp.id === p.linearProjectIds[0])?.color ?? 'var(--muted)'
+  const all = activeProjectIds.length === 0
+  const on = (p: NightShiftProject): boolean => activeProjectIds.includes(p.id)
+  const pick = (p: NightShiftProject) => (e: React.MouseEvent): void => onProject(p.id, e.ctrlKey || e.metaKey)
+  const hint = 'Ctrl+click to show several projects'
   const slots = Math.max(1, runner.slots)
   const runnerText = `${runner.busy} of ${runner.slots} busy`
   const segments = Array.from({ length: slots }, (_, i) => i < runner.busy)
@@ -107,11 +109,11 @@ export default function Sidebar({
             <span className="rail-sep" aria-hidden="true" />
             <button
               type="button"
-              className={`rail-btn${activeProjectId === null ? ' active' : ''}`}
-              aria-pressed={activeProjectId === null}
+              className={`rail-btn${all ? ' active' : ''}`}
+              aria-pressed={all}
               aria-label={`All of team ${teamKey}`}
               title={`All of team ${teamKey}`}
-              onClick={() => onProject(null)}
+              onClick={() => onProject(null, false)}
             >
               <span className="proj-dot big" style={{ background: 'var(--muted)' }} aria-hidden="true" />
             </button>
@@ -119,13 +121,13 @@ export default function Sidebar({
               <button
                 key={p.id}
                 type="button"
-                className={`rail-btn${activeProjectId === p.id ? ' active' : ''}`}
-                aria-pressed={activeProjectId === p.id}
+                className={`rail-btn${on(p) ? ' active' : ''}`}
+                aria-pressed={on(p)}
                 aria-label={p.linearProjectIds.length ? p.name : `${p.name}, not linked to a Linear project yet`}
-                title={p.linearProjectIds.length ? p.name : `${p.name} · not linked to a Linear project yet`}
-                onClick={() => onProject(p.id)}
+                title={`${p.name}${p.linearProjectIds.length ? '' : ' · not linked to a Linear project yet'} · ${hint}`}
+                onClick={pick(p)}
               >
-                <span className="proj-dot big" style={{ background: colorOf(p) }} aria-hidden="true" />
+                <ProjectMark project={p} projects={projects} big />
               </button>
             ))}
             <button
@@ -176,9 +178,9 @@ export default function Sidebar({
           <div className="grouplabel side">Linear</div>
           <button
             type="button"
-            className={`nav project${activeProjectId === null ? ' current' : ''}`}
-            aria-pressed={activeProjectId === null}
-            onClick={() => onProject(null)}
+            className={`nav project${all ? ' current' : ''}`}
+            aria-pressed={all}
+            onClick={() => onProject(null, false)}
           >
             <span className="proj-dot" style={{ background: 'var(--muted)' }} aria-hidden="true" />
             <span className="project-name">All of team {teamKey}</span>
@@ -187,12 +189,14 @@ export default function Sidebar({
             <button
               key={p.id}
               type="button"
-              className={`nav project${activeProjectId === p.id ? ' current' : ''}`}
-              aria-pressed={activeProjectId === p.id}
-              title={p.linearProjectIds.length ? undefined : 'Not linked to a Linear project yet'}
-              onClick={() => onProject(p.id)}
+              className={`nav project${on(p) ? ' current' : ''}${on(p) && activeProjectIds.length > 1 ? ' multi' : ''}`}
+              aria-pressed={on(p)}
+              title={p.linearProjectIds.length ? hint : `Not linked to a Linear project yet · ${hint}`}
+              onClick={pick(p)}
             >
-              <span className="proj-dot" style={{ background: colorOf(p) }} aria-hidden="true" />
+              <span className={`proj-check${on(p) ? ' on' : ''}`} role="checkbox" aria-checked={on(p)} aria-label={`Show ${p.name} beside the others`} tabIndex={-1} onClick={(e) => (e.stopPropagation(), onProject(p.id, true))}>
+                <ProjectMark project={p} projects={projects} />
+              </span>
               <span className="project-name">{p.name}</span>
               {!p.linearProjectIds.length && <span className="count">unlinked</span>}
             </button>

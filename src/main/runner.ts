@@ -279,8 +279,10 @@ export class Runner {
     return this.runs.some((r) => r.issueId === issueId && r.stepsName === stepsName && r.createdAt > cutoff)
   }
 
-  start(issue: LinearIssue, def: StepSet, by?: { id: string; name: string }): Run {
-    const repo = this.deps.getRepoPath()
+  // where: the ticket's project's folder and base branch; missing = the Settings defaults.
+  start(issue: LinearIssue, def: StepSet, by?: { id: string; name: string }, where?: { repo: string; base: string }): Run {
+    const repo = where?.repo || this.deps.getRepoPath()
+    const base = where?.base || this.deps.getBaseBranch()
     const id = issue.identifier.toLowerCase()
     const runId = `${id}-${Date.now().toString(36)}`
     const branch = issue.branchName || `chore/${id}`
@@ -289,6 +291,8 @@ export class Runner {
     const run: Run = {
       id: runId,
       issueId: issue.id,
+      repo,
+      base,
       identifier: issue.identifier,
       title: issue.title,
       stepsName: def.name,
@@ -428,7 +432,7 @@ export class Runner {
       this.changed()
       this.log(run, `\n▸ ${rs.name}\n`)
       try {
-        this.log(run, (await prepareBaseCheckout(this.deps.getRepoPath(), run.branch, run.worktree)) + '\n')
+        this.log(run, (await prepareBaseCheckout(this.repoOf(run), run.branch, run.worktree)) + '\n')
         rs.status = 'done'
         worktreeReady = true
       } catch (err) {
@@ -548,9 +552,14 @@ export class Runner {
   }
 
   private cwdFor(step: StepDef, run: Run, worktreeReady: boolean): string {
-    if (step.cwd === 'repo' || run.worktreeMode === 'agent') return this.deps.getRepoPath()
+    if (step.cwd === 'repo' || run.worktreeMode === 'agent') return this.repoOf(run)
     if (step.cwd === 'worktree') return run.worktree
-    return worktreeReady ? run.worktree : this.deps.getRepoPath()
+    return worktreeReady ? run.worktree : this.repoOf(run)
+  }
+
+  // A run keeps the folder and base branch it started with; older runs have neither, so use Settings'.
+  private repoOf(run: Run): string {
+    return run.repo || this.deps.getRepoPath()
   }
 
   private vars(run: Run): Record<string, string> {
@@ -558,10 +567,10 @@ export class Runner {
       TICKET: run.global ? '' : run.identifier,
       ID: run.global ? run.id.replace(/-[0-9a-z]+$/, '') : run.identifier.toLowerCase(),
       BRANCH: run.branch,
-      BASE: this.deps.getBaseBranch(),
+      BASE: run.base || this.deps.getBaseBranch(),
       WORKTREE: run.worktree,
       WORKTREE_MODE: run.worktreeMode ?? 'nightshift',
-      REPO: this.deps.getRepoPath(),
+      REPO: this.repoOf(run),
       RUN_DIR: this.runDir(run)
     }
   }

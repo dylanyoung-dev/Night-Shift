@@ -2,7 +2,9 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ActionNameIcon } from './ActionIcon'
 import { groupLabel, shortLabel } from '../filters'
 import type { SortKey } from '../boardViews'
-import { ASK_AGENT_ACTION, DEFAULT_FAILURE_LABEL, isActiveRun, type BoardData, type ColumnSettings, type IssueRelation, type IssueUpdate, type LinearIssue, type LinearLabel, type LinearState, type Run, type StepChoice } from '../../../shared/types'
+import { projectColor, projectForIssue, selectionKey } from '../../../shared/projects'
+import { ProjectMark } from './ProjectMark'
+import { ASK_AGENT_ACTION, DEFAULT_FAILURE_LABEL, isActiveRun, type BoardData, type ColumnSettings, type IssueRelation, type IssueUpdate, type LinearIssue, type LinearLabel, type LinearState, type NightShiftProject, type Run, type StepChoice } from '../../../shared/types'
 import IssueMenu, { type MenuMode } from './IssueMenu'
 import ColumnMenu from './ColumnMenu'
 import { duration, runColor, runLabel } from '../util'
@@ -37,6 +39,7 @@ interface Props {
   groupBy?: string | null // label group id (Initiative, Area…): one swimlane per label in it
   sort?: SortKey // card order in each column
   wide?: boolean // columns share the width; otherwise fixed columns that scroll sideways
+  projects?: NightShiftProject[] // every project in Settings, for each one's color and icon
 }
 
 const DRAG_TYPE = 'application/x-nightshift-issue'
@@ -201,8 +204,15 @@ const RUN_TONE: Record<Run['status'], string> = {
   stopped: 'stopped'
 }
 
+interface CardProject {
+  project: NightShiftProject
+  all: NightShiftProject[]
+  color: string
+}
+
 function Card({
   issue,
+  proj,
   state,
   progress,
   run,
@@ -216,6 +226,7 @@ function Card({
   onOpenLog
 }: {
   issue: LinearIssue
+  proj?: CardProject // set when several projects are on the board
   state: LinearState
   progress: number
   run?: Run
@@ -269,9 +280,10 @@ function Card({
 
   return (
     <article
-      className={`card${selected ? ' selected' : ''}${waiting ? ' needs-you' : active ? ' running' : failed ? ' failed' : ''}`}
+      className={`card${proj ? ' has-proj' : ''}${selected ? ' selected' : ''}${waiting ? ' needs-you' : active ? ' running' : failed ? ' failed' : ''}`}
+      style={proj ? ({ '--proj': proj.color } as React.CSSProperties) : undefined}
       tabIndex={0}
-      aria-label={`${issue.identifier} ${issue.title}`}
+      aria-label={`${issue.identifier} ${issue.title}${proj ? `, ${proj.project.name}` : ''}`}
       data-issue={issue.id}
       draggable
       onDragStart={(e) => {
@@ -286,6 +298,11 @@ function Card({
       onKeyDown={(e) => (e.key === 'Enter' || e.key === ' ') && e.target === e.currentTarget && (e.preventDefault(), onSelect())}
     >
       <div className="card-top">
+        {proj && (
+          <span className="card-proj" title={proj.project.name}>
+            <ProjectMark project={proj.project} projects={proj.all} />
+          </span>
+        )}
         <span className="id">{issue.identifier}</span>
         {/* No priority shows nothing; set one from the gear (or a right-click). */}
         {issue.priority > 0 && (
@@ -499,8 +516,16 @@ function useKeptScroll(key: string): { ref: React.RefObject<HTMLDivElement>; onS
 // Clicks on these aren't "clicking off a ticket".
 const INTERACTIVE = '.card, button, a, input, select, textarea, label, [role="menu"], [role="button"], .issue-menu'
 
-export default function Board({ board, latestRun, runsByIssue, onReorderColumns, columnSettings = {}, onColumnSettings, onOpenLog, selectedIssue, onSelect, onClearSelection, onStart, onUpdate, setsFor, onGlimpse, groupBy, sort = 'activity', wide = true }: Props): JSX.Element {
-  const scroll = useKeptScroll(board.project?.id ?? 'team')
+export default function Board({ board, latestRun, runsByIssue, onReorderColumns, columnSettings = {}, onColumnSettings, onOpenLog, selectedIssue, onSelect, onClearSelection, onStart, onUpdate, setsFor, onGlimpse, groupBy, sort = 'activity', wide = true, projects = [] }: Props): JSX.Element {
+  const scroll = useKeptScroll(selectionKey((board.projects ?? []).map((p) => p.id)) || 'team')
+  // With several projects shown, each card carries its project's color and mark. Settings has the
+  // latest color and icon; the board's copy can be a sync behind.
+  const shown = (board.projects ?? []).map((p) => projects.find((x) => x.id === p.id) ?? p)
+  const tagOf = (issue: LinearIssue): CardProject | undefined => {
+    if (shown.length < 2) return undefined
+    const p = projectForIssue(shown, issue.projectId)
+    return p ? { project: p, all: projects.length ? projects : shown, color: projectColor(projects.length ? projects : shown, p) } : undefined
+  }
   // Uses the event's path, fixed when the click started, rather than walking up from the target: a card
   // can re-render under the pointer (selecting it changes it), leaving the target detached from the card.
   const onCardOrControl = (e: React.SyntheticEvent): boolean =>
@@ -729,6 +754,7 @@ export default function Board({ board, latestRun, runsByIssue, onReorderColumns,
           <Card
             key={issue.id}
             issue={issue}
+            proj={tagOf(issue)}
             state={state}
             progress={progress.get(state.id) ?? 0.5}
             run={latestRun.get(issue.id)}

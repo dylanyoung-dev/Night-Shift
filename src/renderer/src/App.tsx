@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import { ASK_AGENT_ACTION, globalRunKey, isActiveRun, orderStates, setLabel, type BoardData, type ColumnSettings, type IssueUpdate, type RemoteStatus, type LinearIssue, type Run, type Settings, type StepChoice, type StepsFile } from '../../shared/types'
+import { ASK_AGENT_ACTION, globalRunKey, isActiveRun, orderStates, setLabel, type BoardData, type ColumnSettings, type IssueUpdate, type RemoteStatus, type LinearIssue, type NightShiftProject, type Run, type Settings, type StepChoice, type StepsFile } from '../../shared/types'
 import Sidebar, { View } from './components/Sidebar'
 import Board, { clearRelationsCache } from './components/Board'
 import TicketPanel, { type PanelTab } from './components/TicketPanel'
@@ -17,6 +17,7 @@ import FilterBar from './components/FilterBar'
 import { applyFilters, type Filters } from './filters'
 import { DEFAULT_STATE, forSaving, loadState, loadViews, saveState, saveViews, type SavedView, type ViewConfig, type ViewState } from './boardViews'
 import BranchPicker from './components/BranchPicker'
+import { projectWhere, selectionKey } from '../../shared/projects'
 import AskAgentDialog from './components/AskAgentDialog'
 import { ActionIcon, setActionIcons } from './components/ActionIcon'
 import { Icon, PlayIcon } from './components/Icons'
@@ -79,7 +80,7 @@ export default function App(): JSX.Element {
   const backFromLog = (): void => setLogStack((st) => st.slice(0, -1))
   // The board's view: filters, card order and swimlanes, kept per project until Reset, plus the
   // project's saved views (see boardViews.ts).
-  const viewProject = settings?.activeProjectId ?? ''
+  const viewProject = selectionKey(settings?.activeProjectIds ?? [])
   const [viewState, setViewStateRaw] = useState<ViewState>(DEFAULT_STATE)
   const [savedViews, setSavedViewsRaw] = useState<SavedView[]>([])
   const [viewsFor, setViewsFor] = useState<string | null>(null) // the project they were loaded for
@@ -157,14 +158,26 @@ export default function App(): JSX.Element {
     void api.saveSettings({ columnOrder: names }).then(setSettings)
   }
 
-  // Switching project saves it (so it sticks) and main reloads the board for it.
-  async function chooseProject(id: string | null): Promise<void> {
+  // Switching project saves it (so it sticks) and main reloads the board for it. add (Ctrl+click)
+  // puts the project on the board beside the ones there, or takes it off.
+  async function chooseProject(id: string | null, add = false): Promise<void> {
     setLogRunId(null)
     setView('board')
     setSelectedIssue(null)
-    if (id === (settings?.activeProjectId ?? null)) return
-    setSwitchingTo(id ? settings?.projects.find((p) => p.id === id)?.name ?? 'project' : `team ${settings?.linearTeamKey ?? ''}`)
-    setSettings(await api.saveSettings({ activeProjectId: id }))
+    const cur = settings?.activeProjectIds ?? []
+    const next = id === null ? [] : add ? (cur.includes(id) ? cur.filter((x) => x !== id) : [...cur, id]) : [id]
+    if (selectionKey(next) === selectionKey(cur)) return
+    const names = next.map((x) => settings?.projects.find((p) => p.id === x)?.name ?? 'project')
+    setSwitchingTo(names.length ? names.join(' + ') : `team ${settings?.linearTeamKey ?? ''}`)
+    setSettings(await api.saveSettings({ activeProjectIds: next }))
+  }
+
+  // A project's chip switches its own base branch; the team chip switches the default in Settings.
+  function setBase(project: NightShiftProject | null, branch: string): void {
+    if (!settings) return
+    if (!project) return void api.saveSettings({ baseBranch: branch, sharedRevs: settings.sharedRevs }).then(setSettings)
+    const projects = settings.projects.map((p) => (p.id === project.id ? { ...p, baseBranch: branch } : p))
+    void api.saveSettings({ projects, sharedRevs: settings.sharedRevs }).then(setSettings)
   }
 
   // Esc, the mouse's back button or Alt+Left closes the ticket panel (the live log view handles its own
@@ -358,9 +371,8 @@ export default function App(): JSX.Element {
         needsYou={needsYou.length}
         teamKey={settings?.linearTeamKey}
         projects={settings?.projects ?? []}
-        linearProjects={board.team?.projects ?? []}
-        activeProjectId={settings?.activeProjectId ?? null}
-        onProject={(id) => void chooseProject(id)}
+        activeProjectIds={settings?.activeProjectIds ?? []}
+        onProject={(id, add) => void chooseProject(id, add)}
         onManageProjects={() => {
           setLogRunId(null)
           setView('projects')
@@ -377,20 +389,19 @@ export default function App(): JSX.Element {
               <div className="main">
                 <header className="topbar">
                   <h1>Board</h1>
-                  {settings && !isRemote && (
-                    <BranchPicker
-                      repoPath={settings.repoPath}
-                      baseBranch={settings.baseBranch}
-                      label={board.project ? board.project.name : `All of team ${settings.linearTeamKey}`}
-                      onChange={(branch) => void api.saveSettings({ baseBranch: branch, sharedRevs: settings.sharedRevs }).then(setSettings)}
-                    />
-                  )}
-                  {settings && isRemote && (
-                    <span className="project-pill static" title="The base branch is set in Settings › Host machine">
-                      <strong>{board.project ? board.project.name : `All of team ${settings.linearTeamKey}`}</strong>
-                      <span className="mono-branch">{settings.baseBranch || 'no base branch'}</span>
-                    </span>
-                  )}
+                  {settings &&
+                    (board.projects?.length ? board.projects.map((p) => settings.projects.find((x) => x.id === p.id) ?? p) : [null]).map((p) => {
+                      const where = projectWhere(p, settings)
+                      const label = p ? p.name : `All of team ${settings.linearTeamKey}`
+                      return !isRemote ? (
+                        <BranchPicker key={p?.id ?? 'team'} repoPath={where.repo} baseBranch={where.base} label={label} onChange={(branch) => setBase(p, branch)} />
+                      ) : (
+                        <span key={p?.id ?? 'team'} className="project-pill static" title="Base branches are set on the host machine">
+                          <strong>{label}</strong>
+                          <span className="mono-branch">{where.base || 'no base branch'}</span>
+                        </span>
+                      )
+                    })}
                   {isRemote && (
                     <span className={`remote-chip${hostDown ? ' down' : ''}`} title={hostDown ? hostDownText : `Runs, actions and automations come from ${hostName}`}>
                       <span className="dot" aria-hidden="true" />
@@ -483,6 +494,7 @@ export default function App(): JSX.Element {
                 <div className="board-area" aria-busy={reloading}>
                 <Board
                   board={shownBoard}
+                  projects={settings?.projects}
                   latestRun={latestRun}
                   runsByIssue={runsByIssue}
                   onReorderColumns={reorderColumns}

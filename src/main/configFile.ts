@@ -20,7 +20,7 @@ export function exportSettings(s: Settings, path: string): void {
     repo: { path: s.repoPath, baseBranch: s.baseBranch },
     worktrees: { mode: s.worktreeMode, path: s.worktreePath },
     runs: { maxConcurrent: s.maxConcurrent, keepFiles: s.keepRunFiles },
-    projects: s.projects.map((p) => ({ id: p.id, name: p.name, linearProjectIds: p.linearProjectIds })),
+    projects: s.projects.map((p) => ({ id: p.id, name: p.name, linearProjectIds: p.linearProjectIds, ...(p.repoPath ? { repoPath: p.repoPath } : {}), ...(p.baseBranch ? { baseBranch: p.baseBranch } : {}), ...(p.color ? { color: p.color } : {}), ...(p.icon ? { icon: p.icon } : {}) })),
     // Everything but the on/off switch, which stays per machine.
     automations: s.automations.map(({ enabled: _on, ...a }) => a)
   }
@@ -118,7 +118,10 @@ export function readImportGroups(path: string, current: Settings): ImportGroupDa
         (p: any): NightShiftProject => ({
           id: str(p.id) ?? '',
           name: str(p.name) ?? 'Untitled project',
-          linearProjectIds: Array.isArray(p.linearProjectIds) ? p.linearProjectIds.map(String) : []
+          linearProjectIds: Array.isArray(p.linearProjectIds) ? p.linearProjectIds.map(String) : [],
+          // A folder from another machine only comes along when it exists here too.
+          ...(str(p.repoPath) && existsSync(str(p.repoPath)!) ? { repoPath: str(p.repoPath)! } : {}),
+          ...(str(p.baseBranch) ? { baseBranch: str(p.baseBranch)! } : {})
         })
       )
     const names = fileProjects.map((p) => p.name).join(', ')

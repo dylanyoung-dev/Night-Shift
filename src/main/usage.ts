@@ -195,11 +195,6 @@ const dayKey = (t: number): string => {
   const d = new Date(t)
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
 }
-function projectName(cwd: string, path: string): string {
-  if (cwd) return basename(cwd.replace(/[\\/]+$/, '')) || cwd
-  return basename(join(path, '..'))
-}
-
 // The Claude session a transcript belongs to: its file name, or for a sub-agent's transcript
 // (<session>/subagents/agent-<id>.jsonl) the session that started it.
 function sessionOf(path: string): string {
@@ -216,14 +211,13 @@ export async function getUsage(days: number, nightShiftSessions: Set<string>, re
   const since = startOfToday - (days - 1) * 86_400_000
 
   const dedupe = new Set<string>()
-  const all: { r: Rec; model: string; project: string; ns: boolean }[] = []
+  const all: { r: Rec; model: string; ns: boolean }[] = []
   for (const [path, f] of Object.entries(c.files)) {
-    const project = projectName(f.cwd, path)
     const ns = nightShiftSessions.has(sessionOf(path))
     for (const r of f.recs) {
       if (r[6] !== ':' && dedupe.has(r[6])) continue // resumed sessions repeat earlier messages
       dedupe.add(r[6])
-      all.push({ r, model: f.models[r[1]] ?? 'unknown', project, ns })
+      all.push({ r, model: f.models[r[1]] ?? 'unknown', ns })
     }
   }
   all.sort((a, b) => a.r[0] - b.r[0])
@@ -238,7 +232,6 @@ export async function getUsage(days: number, nightShiftSessions: Set<string>, re
     byDay.set(k, { date: k, ...zero(), nightShift: 0 })
   }
   const byModel = new Map<string, TokenCounts>()
-  const byProject = new Map<string, TokenCounts>()
 
   // 5-hour windows, the way plan limits count: a window opens at the hour of the first
   // message after the previous one closed.
@@ -247,7 +240,7 @@ export async function getUsage(days: number, nightShiftSessions: Set<string>, re
   let blockFirst = 0
   let blockLast = 0
 
-  for (const { r, model, project, ns } of all) {
+  for (const { r, model, ns } of all) {
     const t = r[0]
     if (!blockStart || t >= blockStart + BLOCK_MS) {
       blockStart = Math.floor(t / 3600_000) * 3600_000
@@ -269,9 +262,6 @@ export async function getUsage(days: number, nightShiftSessions: Set<string>, re
     const m = byModel.get(model) ?? zero()
     add(m, r)
     byModel.set(model, m)
-    const p = byProject.get(project) ?? zero()
-    add(p, r)
-    byProject.set(project, p)
   }
 
   const total = (t: TokenCounts): number => t.input + t.output + t.cacheWrite + t.cacheRead
@@ -293,8 +283,7 @@ export async function getUsage(days: number, nightShiftSessions: Set<string>, re
       ? { start: blockStart, end: blockStart + BLOCK_MS, ...block, perMinute: Math.round(total(block) / minutes) }
       : null,
     daily: [...byDay.values()],
-    byModel: slices(byModel),
-    byProject: slices(byProject).slice(0, 12)
+    byModel: slices(byModel)
   }
 }
 

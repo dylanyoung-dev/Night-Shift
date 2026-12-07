@@ -2,8 +2,9 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, No
 import { hostname } from 'os'
 import { basename, dirname, join } from 'path'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'fs'
-import type { BoardData, HostMachineSettings, ImportGroupKey, IssueUpdate, LinearIssue, LinearState, PrDraftComment, PrStatus, RemoteTarget, Run, SaveConflict, Settings, SettingsUpdate, SharedSettings, StepSet, StepsFile, TicketCost } from '../shared/types'
+import type { BoardData, HostMachineSettings, ImportGroupKey, IssueUpdate, LinearIssue, LinearState, NightShiftProject, PrDraftComment, PrStatus, RemoteTarget, Run, SaveConflict, Settings, SettingsUpdate, SharedSettings, StepSet, StepsFile, TicketCost } from '../shared/types'
 import { ASK_AGENT_ACTION, CLAUDE_RUN_FLAGS, globalRunKey, isActiveRun } from '../shared/types'
+import { projectForIssue, projectWhere, selectionKey } from '../shared/projects'
 import { getGithubToken, getLinearKey, getSettings, migrateLooseSecrets, updateSettings } from './settings'
 import { addComment, addLabelByName, fetchIssue, fetchIssues, fetchStates, fetchTeamMeta, moveIssue, removeLabelByName, updateIssue, fetchIssueDetail, fetchIssueRelations, fetchLinearImage, fetchIssueStates, editIssueText, currentDocument, sameText, editDocument, uploadToLinear, attachToIssue } from './linear'
 import { globalSet, loadSteps, parseSteps, saveSteps, setForState, setsForState, starterSteps, stepsFilePath, stringifySteps } from './steps'
@@ -78,11 +79,20 @@ let board: BoardData = { states: [], issues: [], fetchedAt: null }
 // straight away instead of an empty one.
 const boardCacheMs = (): number => Math.max(1, getSettings().boardRefreshMinutes || 5) * 60_000
 const boardCacheFile = (): string => join(app.getPath('userData'), 'board-cache.json')
+// The projects on the board (Ctrl+click in the left nav shows several); none = the whole team.
+function boardProjects(): NightShiftProject[] {
+  const s = getSettings()
+  return s.projects.filter((p) => s.activeProjectIds.includes(p.id))
+}
+// The Linear projects the board asks for: every one linked to the shown projects; undefined = all.
+function boardLinearIds(shown: NightShiftProject[]): string[] | undefined {
+  return shown.length ? [...new Set(shown.flatMap((p) => p.linearProjectIds))] : undefined
+}
 // What the board was fetched for. A cached board for another team, project or set of hidden states is ignored.
 function boardCacheKey(): string {
   const s = getSettings()
-  const project = s.projects.find((p) => p.id === s.activeProjectId)
-  return JSON.stringify([s.linearTeamKey, project?.id ?? null, project?.linearProjectIds ?? null, s.hiddenStateTypes])
+  const shown = boardProjects()
+  return JSON.stringify([s.linearTeamKey, shown.map((p) => [p.id, p.linearProjectIds]), s.hiddenStateTypes])
 }
 function saveBoardCache(): void {
   if (!board.fetchedAt) return
@@ -174,11 +184,12 @@ const runner: Runner = new Runner({
     const key = getLinearKey()
     if (!key) throw new Error('No Linear API key set')
     const s = getSettings()
+    const repo = run.repo || s.repoPath // the checkout this run belongs to (projects can have their own)
     // Where this machine creates worktrees: the setting, and any action that has its own path.
     const templates = [s.worktreePath, ...loadSteps(s.repoPath).sets.map((x) => x.worktree?.path ?? '')].filter((t) => t.trim())
-    const parents = templates.map((t) => dirname(resolveWorktreePath(t, { repo: s.repoPath, id: 'x', ticket: 'X', branch: 'x' })))
+    const parents = templates.map((t) => dirname(resolveWorktreePath(t, { repo, id: 'x', ticket: 'X', branch: 'x' })))
     return cleanupWorktrees({
-      repo: s.repoPath,
+      repo,
       worktreeParents: parents,
       teamKeys: [s.linearTeamKey],
       ticketStates: (ids) => fetchIssueStates(key, ids),
@@ -237,7 +248,15 @@ const scheduler = new AutomationScheduler({
   startGlobal: (set, by) => void runner.startGlobal(set, by),
   isBusy: (id) => runner.isBusy(id),
   runs: () => runner.list(),
-  start: (issue, set, by) => void runner.start(issue, set, by),
+  start: (issue, set, by) => {
+    // The automation's own project picks the folder when the ticket's Linear project is in several.
+    const s = getSettings()
+    const auto = s.automations.find((a) => a.id === by.id)
+    const project = projectForIssue(s.projects, issue.projectId, auto?.projectId ? [auto.projectId] : s.activeProjectIds)
+    const where = projectWhere(project, s)
+    if (!where.repo) return void log.warn(`automation ${by.name}: skipped ${issue.identifier}: ${noRepo({ project })}`)
+    runner.start(issue, set, by, where)
+  },
   onStatus: (status) => send('automations', status)
 })
 
@@ -311,17 +330,26 @@ function saveStepsHere(sets: StepSet[], revs: Record<string, string> | undefined
 
 // The built-in Ask agent action: one Claude step with your prompt, in any state. It works in the
 // ticket's worktree when there is one (otherwise the repo), and you can reply to it like any run.
-function askAgent(issue: LinearIssue, prompt?: string): Run | { error: string } {
+function askAgent(issue: LinearIssue, prompt: string | undefined, where: { repo: string; base: string }): Run | { error: string } {
   const text = (prompt ?? '').trim()
   if (!text) return { error: 'Type what the agent should do first.' }
   const full = `You're working on Linear ticket ${issue.identifier}: ${issue.title}\n\n${text}`
   const run = `claude -p "${full.replace(/["\\]/g, '\\$&')}" ${CLAUDE_RUN_FLAGS}`
-  return runner.start(issue, { name: ASK_AGENT_ACTION, states: [], steps: [{ name: ASK_AGENT_ACTION, type: 'claude', run, onFail: 'stop' }] })
+  return runner.start(issue, { name: ASK_AGENT_ACTION, states: [], steps: [{ name: ASK_AGENT_ACTION, type: 'claude', run, onFail: 'stop' }] }, undefined, where)
+}
+
+// Where a ticket's agents work: its Night Shift project's folder and base branch, or Settings'.
+function whereForIssue(issue: Pick<LinearIssue, 'projectId'>): { repo: string; base: string; project: NightShiftProject | null } {
+  const s = getSettings()
+  const project = projectForIssue(s.projects, issue.projectId, s.activeProjectIds)
+  return { ...projectWhere(project, s), project }
+}
+function noRepo(where: { project: NightShiftProject | null }): string {
+  return where.project ? `Set a repo folder for ${where.project.name} in Projects, or a default repo path in Settings.` : 'Set the repo path in Settings first.'
 }
 
 async function startRunHere(issueId: string, setName?: string, prompt?: string): Promise<Run | { error: string }> {
   const s = getSettings()
-  if (!s.repoPath) return { error: 'Set the repo path in Settings first.' }
   let issue: LinearIssue | undefined = board.issues.find((i) => i.id === issueId)
   if (!issue) {
     // Started from a remote whose board shows a different project: ask Linear.
@@ -329,8 +357,10 @@ async function startRunHere(issueId: string, setName?: string, prompt?: string):
     if (key) issue = await fetchIssue(key, issueId).catch(() => undefined)
   }
   if (!issue) return { error: 'That ticket was not found in Linear.' }
+  const where = whereForIssue(issue)
+  if (!where.repo) return { error: noRepo(where) }
   if (runner.isBusy(issue.id)) return { error: `${issue.identifier} already has a run going.` }
-  if (setName === ASK_AGENT_ACTION) return askAgent(issue, prompt)
+  if (setName === ASK_AGENT_ACTION) return askAgent(issue, prompt, where)
   const steps = loadSteps(s.repoPath)
   let sets = setsForState(steps, issue.stateName)
   // The board's copy may be behind: the ticket was just moved (here, or on a remote, while this
@@ -347,7 +377,7 @@ async function startRunHere(issueId: string, setName?: string, prompt?: string):
   if (!sets.length) return { error: `No action is set up for "${issue.stateName}".` }
   const set = setName ? sets.find((x) => x.name === setName) : sets.length === 1 ? sets[0] : undefined
   if (!set) return { error: setName ? `"${setName}" doesn't cover "${issue.stateName}" any more.` : `Pick which action to run: ${sets.map((x) => x.label || x.name).join(' or ')}.` }
-  return runner.start(issue, set)
+  return runner.start(issue, set, undefined, where)
 }
 
 function startGlobalHere(name: string): Run | { error: string } {
@@ -447,10 +477,12 @@ async function ticketCostHere(issueId: string): Promise<TicketCost> {
   }
 }
 
-function ticketCtx(projectId: string | null): Parameters<typeof cachedTicketStats>[2] {
+// selection: the board's projects as a selectionKey ("" = the whole team).
+function ticketCtx(selection: string | null): Parameters<typeof cachedTicketStats>[2] {
   const s = getSettings()
-  const project = s.projects.find((p) => p.id === projectId) ?? null
-  return { apiKey: getLinearKey() ?? '', teamKey: s.linearTeamKey, projectIds: project?.linearProjectIds, runs: runner.list() }
+  const ids = (selection ?? '').split(',').filter(Boolean)
+  const projects = s.projects.filter((p) => ids.includes(p.id))
+  return { apiKey: getLinearKey() ?? '', teamKey: s.linearTeamKey, projectIds: ids.length ? boardLinearIds(projects) ?? [] : undefined, runs: runner.list() }
 }
 
 function ticketStatsHere(days: number, projectId: string | null, refresh = false): ReturnType<typeof cachedTicketStats> {
@@ -647,17 +679,18 @@ async function refreshBoard(): Promise<BoardData> {
     // Linear files duplicates under their own state type; they go with canceled.
     const hidden = (type: string): boolean => s.hiddenStateTypes.includes(type === 'duplicate' ? 'canceled' : type)
     const visible = states.filter((st) => !hidden(st.type))
-    const project = s.projects.find((p) => p.id === s.activeProjectId) ?? null
-    const issues = await fetchIssues(key, s.linearTeamKey, visible.map((st) => st.id), project?.linearProjectIds)
+    const shown = boardProjects()
+    const issues = await fetchIssues(key, s.linearTeamKey, visible.map((st) => st.id), boardLinearIds(shown))
+    const unlinked = shown.filter((p) => !p.linearProjectIds.length)
     board = {
       states: visible,
       allStates: states,
       issues,
       team,
-      project,
+      projects: shown,
       fetchedAt: Date.now(),
-      ...(project && !project.linearProjectIds.length
-        ? { error: `"${project.name}" isn't linked to a Linear project yet. Link one in Settings › Projects.` }
+      ...(unlinked.length
+        ? { error: `${unlinked.map((p) => `"${p.name}"`).join(' and ')} ${unlinked.length === 1 ? "isn't" : "aren't"} linked to a Linear project yet. Link one in Projects.` }
         : {})
     }
     saveBoardCache()
@@ -672,7 +705,8 @@ async function refreshBoard(): Promise<BoardData> {
 // Replaces one issue with Linear's copy, dropping it if it moved to a hidden state.
 async function syncIssue(key: string, issueId: string): Promise<void> {
   const fresh = await fetchIssue(key, issueId)
-  const inProject = !board.project || (fresh.projectId !== null && board.project.linearProjectIds.includes(fresh.projectId))
+  const ids = boardLinearIds(board.projects ?? [])
+  const inProject = !ids || (fresh.projectId !== null && ids.includes(fresh.projectId))
   const visible = inProject && board.states.some((st) => st.id === fresh.stateId)
   const others = board.issues.filter((i) => i.id !== fresh.id)
   board = { ...board, issues: visible ? [...others, fresh] : others }
@@ -1075,7 +1109,7 @@ function registerIpc(): void {
     remoteMode() ? viaHostOrThrow('GET', `/usage?days=${Number(days) || 30}${refresh ? '&refresh=1' : ''}`) : usageHere(days, Boolean(refresh))
   )
   ipcMain.handle('usage:tickets', (_e, days: number, refresh?: boolean) => {
-    const projectId = getSettings().activeProjectId
+    const projectId = selectionKey(getSettings().activeProjectIds) || null
     return remoteMode()
       ? viaHostOrThrow('GET', `/ticket-stats?days=${Number(days) || 30}${projectId ? `&projectId=${encodeURIComponent(projectId)}` : ''}${refresh ? '&refresh=1' : ''}`)
       : ticketStatsHere(days, projectId, Boolean(refresh))
@@ -1098,7 +1132,7 @@ function registerIpc(): void {
   })
   // A background rebuild finished: show it on the usage page now, not on its next ask.
   onTicketStatsUpdated((days, projectId, stats) => {
-    if (!remoteMode() && projectId === (getSettings().activeProjectId ?? null)) send('ticket-stats', days, stats)
+    if (!remoteMode() && (projectId ?? '') === selectionKey(getSettings().activeProjectIds)) send('ticket-stats', days, stats)
   })
   ipcMain.handle('usage:progress', () => (remoteMode() ? viaHost('GET', '/usage/progress').then((r) => (r && 'error' in (r as object) ? null : r)) : usageProgress()))
   ipcMain.handle('limits:get', () => (remoteMode() ? viaHost('GET', '/limits').then((r) => (r && 'error' in (r as object) ? null : r)) : getLimits()))

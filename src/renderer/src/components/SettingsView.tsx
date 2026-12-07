@@ -202,8 +202,8 @@ export default function SettingsView({ settings, onSaved }: Props): JSX.Element 
   }
 
   async function save(): Promise<void> {
-    // activeProjectId is left out: it's set from the sidebar and may have changed since this form opened.
-    const { hasLinearKey: _ignored, hasGithubToken: _gh, activeProjectId: _active, ...rest } = form
+    // activeProjectIds is left out: it's set from the sidebar and may have changed since this form opened.
+    const { hasLinearKey: _ignored, hasGithubToken: _gh, activeProjectIds: _active, ...rest } = form
     setSaving(true)
     const s = await window.nightShift.saveSettings({ ...rest, ...(apiKey ? { linearApiKey: apiKey } : {}), ...(ghToken ? { githubToken: ghToken } : removeGh ? { githubToken: '' } : {}) }).finally(() => setSaving(false))
     setApiKey('')

@@ -87,7 +87,7 @@ export async function getTicketStats(
         output += t.output
       }
     }
-    return { identifier: d.identifier, title: d.title, completedAt, estimate: d.estimate, runs: runs.length, sessions: sessions.size, tokens, output, agentMs }
+    return { identifier: d.identifier, title: d.title, completedAt, estimate: d.estimate, project: d.project, runs: runs.length, sessions: sessions.size, tokens, output, agentMs }
   })
   tickets.sort((a, b) => b.completedAt - a.completedAt)
 

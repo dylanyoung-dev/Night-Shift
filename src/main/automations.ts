@@ -142,7 +142,7 @@ export class AutomationScheduler {
     const st = this.status[a.id] ?? {}
     if (a.kind === 'global') return this.pickGlobal(a, now, st)
     if (!this.deps.getKey()) return { lastResult: 'Add your Linear API key in Settings.', retryAt: now + WAIT_RETRY_MS }
-    if (!s.repoPath) return { lastResult: 'Set the repo path in Settings.', retryAt: now + WAIT_RETRY_MS }
+    if (!s.repoPath && !s.projects.some((p) => p.repoPath)) return { lastResult: 'Set the repo path in Settings.', retryAt: now + WAIT_RETRY_MS }
     if (!a.states.length) return { lastResult: 'Pick at least one state.', retryAt: now + WAIT_RETRY_MS }
 
     const all = this.deps.getAllStates()

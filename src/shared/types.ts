@@ -24,6 +24,10 @@ export interface NightShiftProject {
   id: string
   name: string
   linearProjectIds: string[] // tickets in any of these Linear projects are shown
+  repoPath?: string // the checkout its tickets' agents work in; empty = Settings' repo path
+  baseBranch?: string // the branch its worktrees start from; empty = Settings' base branch
+  color?: string // #rrggbb, picked in Projects; none = a color from PROJECT_COLORS by its place in the list
+  icon?: string // one of ACTION_ICONS (shared/actionIcons.ts); none shows a colored square
 }
 
 // An automation starts runs for tickets in its states, using each state's set of steps.
@@ -139,7 +143,7 @@ export interface Settings {
   columnOrder: string[] // board columns by state name, as arranged by dragging; empty = Linear's order
   columns: Record<string, ColumnSettings> // per board column, by state name
   projects: NightShiftProject[]
-  activeProjectId: string | null // null = every ticket in the team
+  activeProjectIds: string[] // the projects on the board; empty = every ticket in the team
   automations: Automation[]
   theme: 'system' | 'dark' | 'light' // this machine only; not in the exported file
   host: HostSettings // this machine only; not in the exported file
@@ -437,6 +441,8 @@ export function resumableStep(run: Run): number {
 export interface Run {
   id: string
   issueId: string // a global action's runs use globalRunKey(name) instead of a ticket id
+  repo?: string // the checkout it works in, from the ticket's project when it started; missing = Settings' repo path
+  base?: string // the base branch it started from, likewise
   global?: boolean // a global action: no ticket, runs from the base branch
   identifier: string
   title: string
@@ -472,7 +478,7 @@ export interface BoardData {
   issues: LinearIssue[]
   allStates?: LinearState[] // every team state, for the status menu; states holds the visible columns
   team?: TeamMeta | null
-  project?: NightShiftProject | null // the active project the issues were filtered by
+  projects?: NightShiftProject[] // the projects the issues were filtered by; empty or missing = the whole team
   fetchedAt: number | null
   error?: string
 }
@@ -512,7 +518,6 @@ export interface UsageReport {
   window: (TokenCounts & { start: number; end: number; perMinute: number }) | null // current 5-hour window
   daily: UsageDay[]
   byModel: UsageSlice[]
-  byProject: UsageSlice[]
 }
 
 // What Night Shift's runs on one ticket used: tokens from their Claude sessions (sub-agents included)
@@ -590,6 +595,7 @@ export interface TicketDone {
   title: string
   completedAt: number
   estimate: number | null
+  project?: string | null // Linear project name; missing in numbers saved before this was asked for
   runs: number // Night Shift runs on this ticket
   sessions: number // Claude sessions those runs started
   tokens: number // all tokens in those sessions

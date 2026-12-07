@@ -516,26 +516,26 @@ export async function fetchCompleted(
   teamKey: string,
   since: Date,
   projectIds?: string[]
-): Promise<{ id: string; identifier: string; title: string; completedAt: string; estimate: number | null }[]> {
+): Promise<({ id: string; identifier: string; title: string; completedAt: string; estimate: number | null; project: string | null })[]> {
   if (projectIds?.length === 0) return []
   const filter: Record<string, unknown> = { team: { key: { eq: teamKey } }, completedAt: { gte: since.toISOString() } }
   if (projectIds) filter.project = { id: { in: projectIds } }
-  const out: { id: string; identifier: string; title: string; completedAt: string; estimate: number | null }[] = []
+  const out: ({ id: string; identifier: string; title: string; completedAt: string; estimate: number | null; project: string | null })[] = []
   let after: string | null = null
   for (let page = 0; page < 20; page++) {
     const data: {
-      issues: { nodes: { id: string; identifier: string; title: string; completedAt: string | null; estimate: number | null }[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } }
+      issues: { nodes: { id: string; identifier: string; title: string; completedAt: string | null; estimate: number | null; project: { name: string } | null }[]; pageInfo: { hasNextPage: boolean; endCursor: string | null } }
     } = await gql(
       apiKey,
       `query Completed($filter: IssueFilter!, $after: String) {
         issues(filter: $filter, first: 100, after: $after) {
-          nodes { id identifier title completedAt estimate }
+          nodes { id identifier title completedAt estimate project { name } }
           pageInfo { hasNextPage endCursor }
         }
       }`,
       { filter, after }
     )
-    for (const n of data.issues.nodes) if (n.completedAt) out.push({ ...n, completedAt: n.completedAt })
+    for (const n of data.issues.nodes) if (n.completedAt) out.push({ ...n, completedAt: n.completedAt, project: n.project?.name ?? null })
     if (!data.issues.pageInfo.hasNextPage) break
     after = data.issues.pageInfo.endCursor
   }

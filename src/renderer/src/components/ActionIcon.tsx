@@ -49,8 +49,9 @@ export function ActionIcon({ name, size = 14 }: { name?: string; size?: number }
   )
 }
 
-// Picks an action's icon from the built-in list. undefined means the default.
-export function IconPicker({ value, onChange }: { value?: string; onChange(name: string | undefined): void }): JSX.Element {
+// Picks an icon from the built-in list. undefined means the default: the play triangle, or `none` when
+// given (a project with no icon shows its colored square).
+export function IconPicker({ value, onChange, none }: { value?: string; onChange(name: string | undefined): void; none?: { label: string; mark: JSX.Element } }): JSX.Element {
   const [open, setOpen] = useState(false)
   const wrap = useRef<HTMLDivElement>(null)
   const current = value && ACTION_ICONS[value] ? value : undefined
@@ -77,17 +78,17 @@ export function IconPicker({ value, onChange }: { value?: string; onChange(name:
   return (
     <div className="icon-picker" ref={wrap}>
       <button type="button" className="a-input icon-picker-btn" aria-haspopup="dialog" aria-expanded={open} onClick={() => setOpen((o) => !o)}>
-        <ActionIcon name={current} size={16} />
-        <span>{current ? ACTION_ICONS[current].label : 'Default'}</span>
+        {current || !none ? <ActionIcon name={current} size={16} /> : none.mark}
+        <span>{current ? ACTION_ICONS[current].label : none?.label ?? 'Default'}</span>
         <span className="chev" aria-hidden="true">▾</span>
       </button>
       {open && (
         <div className="icon-grid" role="dialog" aria-label="Choose an icon">
-          <button type="button" className="icon-default" aria-pressed={!current} title="Default (play)" onClick={() => choose(undefined)}>
-            <ActionIcon size={16} />
-            <span>Default</span>
+          <button type="button" className="icon-default" aria-pressed={!current} title={none ? none.label : 'Default (play)'} onClick={() => choose(undefined)}>
+            {none ? none.mark : <ActionIcon size={16} />}
+            <span>{none?.label ?? 'Default'}</span>
           </button>
-          {ACTION_ICON_NAMES.filter((n) => n !== DEFAULT_ACTION_ICON).map((n) => (
+          {ACTION_ICON_NAMES.filter((n) => none || n !== DEFAULT_ACTION_ICON).map((n) => (
             <button key={n} type="button" aria-pressed={current === n} aria-label={ACTION_ICONS[n].label} title={ACTION_ICONS[n].label} onClick={() => choose(n)}>
               <ActionIcon name={n} size={18} />
             </button>

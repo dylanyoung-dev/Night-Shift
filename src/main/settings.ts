@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
 import { DEFAULT_HOST_PORT, DEFAULT_WORKTREE_PATH, type Automation, type ColumnSettings, type HostSettings, type NightShiftProject, type Settings, type SettingsUpdate } from '../shared/types'
+import { ACTION_ICONS } from '../shared/actionIcons'
 
 interface Stored extends Omit<Settings, 'hasLinearKey' | 'hasGithubToken'> {
   linearApiKeyEnc?: string // encrypted with the OS keychain (safeStorage), base64
@@ -24,7 +25,7 @@ const defaults: Stored = {
   columnOrder: [],
   columns: {},
   projects: [],
-  activeProjectId: null,
+  activeProjectIds: [],
   automations: [],
   theme: 'system',
   host: { enabled: false, name: '', port: DEFAULT_HOST_PORT, allowedLogins: [] },
@@ -45,7 +46,11 @@ function file(): string {
 function load(): Stored {
   if (cache) return cache
   try {
-    cache = { ...defaults, ...JSON.parse(readFileSync(file(), 'utf8')) }
+    const raw = JSON.parse(readFileSync(file(), 'utf8')) as Partial<Stored> & { activeProjectId?: string | null }
+    // Older builds showed one project at a time.
+    if (!Array.isArray(raw.activeProjectIds)) raw.activeProjectIds = raw.activeProjectId ? [raw.activeProjectId] : []
+    delete raw.activeProjectId
+    cache = { ...defaults, ...raw }
   } catch {
     cache = { ...defaults }
   }
@@ -117,6 +122,8 @@ export function getLinearKey(): string | null {
   return s.linearApiKeyPlain || null
 }
 
+const HEX = /^#[0-9a-f]{6}$/i
+
 function cleanProjects(raw: unknown): NightShiftProject[] {
   if (!Array.isArray(raw)) return []
   const seen = new Set<string>()
@@ -128,7 +135,11 @@ function cleanProjects(raw: unknown): NightShiftProject[] {
     out.push({
       id,
       name: String(p?.name ?? '').trim() || 'Untitled project',
-      linearProjectIds: Array.isArray(p?.linearProjectIds) ? [...new Set(p.linearProjectIds.map(String))] : []
+      linearProjectIds: Array.isArray(p?.linearProjectIds) ? [...new Set(p.linearProjectIds.map(String))] : [],
+      ...(typeof p?.repoPath === 'string' && p.repoPath.trim() ? { repoPath: p.repoPath.trim() } : {}),
+      ...(typeof p?.baseBranch === 'string' && p.baseBranch.trim() ? { baseBranch: p.baseBranch.trim() } : {}),
+      ...(typeof p?.color === 'string' && HEX.test(p.color) ? { color: p.color.toLowerCase() } : {}),
+      ...(typeof p?.icon === 'string' && ACTION_ICONS[p.icon] ? { icon: p.icon } : {})
     })
   }
   return out
@@ -212,7 +223,7 @@ export function updateSettings(update: SettingsUpdate): Settings {
   delete (s as Partial<Settings>).hasGithubToken
   if (!s.worktreePath?.trim()) s.worktreePath = DEFAULT_WORKTREE_PATH
   s.projects = cleanProjects(s.projects)
-  if (s.activeProjectId && !s.projects.some((p) => p.id === s.activeProjectId)) s.activeProjectId = null
+  s.activeProjectIds = [...new Set((Array.isArray(s.activeProjectIds) ? s.activeProjectIds : []).map(String))].filter((id) => s.projects.some((p) => p.id === id))
   s.automations = cleanAutomations(s.automations, s.projects)
   if (s.theme !== 'dark' && s.theme !== 'light') s.theme = 'system'
   s.host = cleanHost(s.host)

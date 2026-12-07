@@ -1,8 +1,11 @@
 import { useEffect, useState } from 'react'
-import type { LinearProject, NightShiftProject, Settings } from '../../../shared/types'
+import type { LinearProject, NightShiftProject, RepoBranches, Settings } from '../../../shared/types'
 import ConflictBanner from './ConflictBanner'
 import SaveStatus from './SaveStatus'
 import { useWide } from '../useWide'
+import { IconPicker } from './ActionIcon'
+import { ProjectMark } from './ProjectMark'
+import { PROJECT_COLORS, projectColor } from '../../../shared/projects'
 
 interface Props {
   settings: Settings
@@ -21,7 +24,7 @@ export default function ProjectsView({ settings, linearProjects, onSaved, onShow
   const [projects, setProjects] = useState<NightShiftProject[]>(() => copy(settings.projects))
   const [baseRevs, setBaseRevs] = useState(settings.sharedRevs) // revisions of what's being edited
   const [conflict, setConflict] = useState<string | null>(null)
-  const [selected, setSelected] = useState(() => Math.max(0, settings.projects.findIndex((p) => p.id === settings.activeProjectId)))
+  const [selected, setSelected] = useState(() => Math.max(0, settings.projects.findIndex((p) => settings.activeProjectIds.includes(p.id))))
   const [dirty, setDirty] = useState(false)
   const [saving, setSaving] = useState(false)
   const [saved, setSaved] = useState(false)
@@ -31,6 +34,29 @@ export default function ProjectsView({ settings, linearProjects, onSaved, onShow
   useEffect(() => setConfirmDelete(false), [selected])
 
   const current = projects[selected] as NightShiftProject | undefined
+  const remote = settings.mode === 'remote'
+
+  // The branches of the folder its agents will use (its own, or Settings'), for the base branch list.
+  const repoFolder = current?.repoPath?.trim() || settings.repoPath
+  const [repo, setRepo] = useState<RepoBranches | null>(null)
+  useEffect(() => {
+    setRepo(null)
+    if (remote || !repoFolder) return
+    let live = true
+    const t = setTimeout(() => void window.nightShift.listBranches(repoFolder).then((r) => live && setRepo(r)), 400)
+    return () => {
+      live = false
+      clearTimeout(t)
+    }
+  }, [repoFolder, remote])
+
+  async function pickRepo(): Promise<void> {
+    const dir = await window.nightShift.pickFolder(repoFolder || undefined)
+    if (!dir) return
+    const r = await window.nightShift.listBranches(dir)
+    // A folder inside a checkout still means the whole checkout. git reports C:/x, Windows wants C:\x.
+    change({ repoPath: r.root ? r.root.replace(/\//g, '\\') : dir })
+  }
 
   function change(patch: Partial<NightShiftProject>): void {
     setProjects((prev) => prev.map((p, i) => (i === selected ? { ...p, ...patch } : p)))
@@ -97,7 +123,7 @@ export default function ProjectsView({ settings, linearProjects, onSaved, onShow
   const shownLinear = linearProjects.filter((lp) => !q || lp.name.toLowerCase().includes(q))
   const linkedNames = (p: NightShiftProject): string =>
     p.linearProjectIds.map((id) => linearProjects.find((lp) => lp.id === id)?.name ?? 'Unknown project').join(', ')
-  const isActive = (p: NightShiftProject): boolean => settings.activeProjectId === p.id
+  const isActive = (p: NightShiftProject): boolean => settings.activeProjectIds.includes(p.id)
 
   return (
     <>
@@ -110,6 +136,7 @@ export default function ProjectsView({ settings, linearProjects, onSaved, onShow
           {projects.map((p, i) => (
             <button key={p.id} type="button" className={`action-item${i === selected ? ' active' : ''}`} aria-current={i === selected ? 'true' : undefined} onClick={() => setSelected(i)}>
               <span className="action-item-top">
+                <ProjectMark project={p} projects={projects} />
                 <span className="action-item-name">{p.name || 'Untitled'}</span>
                 {isActive(p) && <span className="onoff on">On board</span>}
               </span>
@@ -132,7 +159,7 @@ export default function ProjectsView({ settings, linearProjects, onSaved, onShow
               <h2>{current?.name || 'Projects'}</h2>
             </div>
             <div className="actions-path">
-              A project shows only the tickets in the Linear projects you link to it. Pick one under Linear in the left nav to switch the board.
+              A project shows only the tickets in the Linear projects you link to it. Pick one under Linear in the left nav to switch the board, or Ctrl+click to show several side by side.
             </div>
           </div>
           <SaveStatus dirty={dirty} saving={saving} saved={saved} onSave={() => void save()} />
@@ -177,6 +204,47 @@ export default function ProjectsView({ settings, linearProjects, onSaved, onShow
               </div>
             </section>
 
+            <section className="settings-section" aria-labelledby="proj-look">
+              <div className="st-card-head">
+                <h2 id="proj-look">Color and icon</h2>
+                <p className="section-intro">Marks the project in the left nav, and its tickets on the board when several projects are shown.</p>
+              </div>
+              <div className="form single">
+                <div className="field wide">
+                  <span className="label">Color</span>
+                  <div className="col-swatches pj-swatches" role="radiogroup" aria-label={`Color for ${current.name}`}>
+                    {PROJECT_COLORS.map((c) => {
+                      const on = projectColor(projects, current) === c
+                      return (
+                        <button
+                          key={c}
+                          type="button"
+                          role="radio"
+                          aria-checked={on}
+                          aria-label={c}
+                          className={`col-swatch${on ? ' on' : ''}`}
+                          style={{ background: c }}
+                          onClick={() => change({ color: c })}
+                        />
+                      )
+                    })}
+                    <label className={`col-swatch custom${current.color && !PROJECT_COLORS.includes(current.color) ? ' on' : ''}`} title="Pick any color">
+                      <span className="sr-only">Custom color</span>
+                      <input type="color" value={projectColor(projects, current)} onChange={(e) => change({ color: e.target.value })} />
+                    </label>
+                  </div>
+                </div>
+                <div className="field wide">
+                  <span className="label">Icon</span>
+                  <IconPicker
+                    value={current.icon}
+                    onChange={(icon) => change({ icon })}
+                    none={{ label: 'Colored square', mark: <span className="proj-dot big" style={{ background: projectColor(projects, current) }} aria-hidden="true" /> }}
+                  />
+                </div>
+              </div>
+            </section>
+
             <section className="settings-section" aria-labelledby="proj-linear">
               <div className="st-card-head">
                 <h2 id="proj-linear">Linear projects</h2>
@@ -217,6 +285,64 @@ export default function ProjectsView({ settings, linearProjects, onSaved, onShow
                 {!current.linearProjectIds.length && linearProjects.length > 0 && (
                   <span className="note warn">Pick at least one, or this project shows no tickets.</span>
                 )}
+              </div>
+            </section>
+
+            <section className="settings-section" aria-labelledby="proj-repo">
+              <div className="st-card-head">
+                <h2 id="proj-repo">Repository</h2>
+                <p className="section-intro">
+                  Where this project&apos;s agents work, and the branch its ticket branches start from. Leave them empty to use the defaults in Settings
+                  {settings.repoPath ? ` (${settings.repoPath}, ${settings.baseBranch || 'no base branch'})` : ''}.
+                </p>
+                {remote && <p className="section-intro">Agents run on the host machine, so this is a folder there.</p>}
+              </div>
+              <div className="form single">
+                <div className="field wide">
+                  <label htmlFor="proj-repo-path">Repo folder</label>
+                  <div className="inputrow">
+                    <input
+                      id="proj-repo-path"
+                      className="input"
+                      value={current.repoPath ?? ''}
+                      placeholder={settings.repoPath ? `Default: ${settings.repoPath}` : 'C:\\Development\\my-repo'}
+                      onChange={(e) => change({ repoPath: e.target.value })}
+                    />
+                    {!remote && (
+                      <button className="btn" type="button" onClick={() => void pickRepo()}>
+                        Browse…
+                      </button>
+                    )}
+                  </div>
+                  {repo && repoFolder && (
+                    <span className={`note${repo.isRepo ? '' : ' warn'}`}>
+                      {repo.isRepo ? `Git repo · ${repo.branches.length} ${repo.branches.length === 1 ? 'branch' : 'branches'}${current.repoPath?.trim() ? '' : ' · the default from Settings'}` : repo.error}
+                    </span>
+                  )}
+                </div>
+                <div className="field wide">
+                  <label htmlFor="proj-base">Base branch</label>
+                  {repo?.isRepo && repo.branches.length > 0 ? (
+                    <select id="proj-base" className="input" value={current.baseBranch ?? ''} onChange={(e) => change({ baseBranch: e.target.value })}>
+                      <option value="">Default from Settings ({settings.baseBranch || 'none'})</option>
+                      {current.baseBranch && !repo.branches.some((b) => b.name === current.baseBranch) && <option value={current.baseBranch}>{current.baseBranch} (not found)</option>}
+                      {repo.branches.map((b) => (
+                        <option key={b.name} value={b.name}>
+                          {b.name}
+                          {b.remote ? '' : ' (local only)'}
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <input
+                      id="proj-base"
+                      className="input"
+                      value={current.baseBranch ?? ''}
+                      placeholder={`Default: ${settings.baseBranch || 'none'}`}
+                      onChange={(e) => change({ baseBranch: e.target.value.trim() })}
+                    />
+                  )}
+                </div>
               </div>
             </section>
 

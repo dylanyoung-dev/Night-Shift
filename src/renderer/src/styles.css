@@ -1060,12 +1060,22 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .nav-badge { flex: none; font-size: 11px; font-weight: 600; padding: 2px 7px; border-radius: 999px; background: var(--attn-badge-bg); color: var(--attn-text); }
 .nav.project { height: 34px; gap: 10px; }
 .nav.project .project-name { flex: 1 1 auto; }
+/* The dot doubles as a checkbox: hover shows the box, clicking it (or Ctrl+click on the row) puts the
+   project on the board beside the others. With several on the board, each shows a tick. */
+.proj-check { flex: none; position: relative; width: 16px; height: 16px; margin: 0 -4px; display: inline-flex; align-items: center; justify-content: center; border-radius: 4px; border: 1.5px solid transparent; cursor: pointer; }
+.nav.project:hover .proj-check { border-color: var(--line-3); }
+.nav.project:hover .proj-check:hover { border-color: var(--accent-line); }
+.nav.project.multi .proj-check { border-color: var(--accent-line); background: color-mix(in srgb, var(--accent) 12%, transparent); }
 .nav.subtle { color: var(--muted); font-size: 13px; height: 34px; }
 .nav.subtle:hover { color: var(--text); }
 .grouplabel.side { padding: 20px 10px 6px; color: var(--muted); }
 .proj-dot { flex: none; width: 8px; height: 8px; border-radius: 3px; }
 .proj-dot.big { width: 12px; height: 12px; border-radius: 4px; }
 .proj-dot.dashed { background: transparent; border: 1px dashed var(--muted); }
+.proj-icon { flex: none; display: inline-flex; align-items: center; justify-content: center; line-height: 0; }
+/* Several projects on the board: a stripe of the project's color down the card's left edge, and its mark by the number. */
+.card-proj { display: inline-flex; align-items: center; margin-right: -2px; }
+.pj-swatches { display: flex; flex-wrap: wrap; gap: 8px; }
 .sidebar > .spacer { flex: 1 1 auto; min-height: 8px; }
 .runner-card { flex: none; margin-top: 8px; padding: 12px; border-radius: 10px; background: var(--surface); border: 1px solid var(--line); display: flex; flex-direction: column; gap: 8px; }
 .runner-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
@@ -1540,24 +1550,85 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .u-legend span { display: inline-flex; align-items: center; gap: 5px; }
 .u-legend i, .u-table td.name i { display: inline-block; width: 8px; height: 8px; border-radius: 2px; flex: none; }
 
-.u-plan { flex: 2 1 520px; display: flex; flex-direction: column; gap: 14px; }
-.u-plan-head { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+/* Usage page layout: plan limit and two sparkline tiles, the overview chart, then the calendar and summary. */
+.u-top { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.u-bottom { display: grid; grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); gap: 16px; align-items: start; }
+@media (max-width: 1100px) { .u-top { grid-template-columns: 1fr 1fr; } .u-top .u-plan { grid-column: 1 / -1; } }
+@media (max-width: 900px) { .u-bottom { grid-template-columns: 1fr; } }
+.u-body { gap: 16px; }
+.u-card-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; margin-bottom: 14px; }
+.u-card-head h2 { flex: 1 1 auto; margin: 0; font-size: 14px; font-weight: 600; }
+
+.u-plan { display: flex; flex-direction: column; gap: 12px; }
+.u-plan-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 8px; }
 .u-plan-head h2 { flex: 1 1 auto; margin: 0; font-size: 13px; font-weight: 600; }
-.u-plan-body { display: flex; flex-wrap: wrap; gap: 24px; }
-.u-limit { flex: 1 1 200px; display: flex; align-items: center; gap: 16px; margin: 0; }
-.u-limit-text { display: flex; flex-direction: column; gap: 3px; min-width: 0; }
-.u-limit-name { font-weight: 600; }
-.u-limit-sub { font-size: 12px; color: var(--text-3); }
-.u-ring { flex: none; }
-.u-ring .track { fill: none; stroke: var(--seg-off); stroke-width: 9; }
-.u-ring .arc { fill: none; stroke: var(--cat-1); stroke-width: 9; stroke-linecap: round; }
-.u-ring.warn .arc { stroke: var(--warn); }
-.u-ring.bad .arc { stroke: var(--failed); }
-.u-ring text { font-family: inherit; font-size: 17px; font-weight: 700; fill: var(--text); }
-.u-window { flex: 1 1 220px; display: flex; flex-direction: column; justify-content: center; gap: 8px; padding-left: 20px; border-left: 1px solid var(--line-soft); }
-.u-window-bar { height: 6px; border-radius: 3px; background: var(--seg-off); overflow: hidden; }
-.u-window-bar > div { height: 100%; border-radius: 3px; background: var(--text); }
-.u-window-ends { display: flex; justify-content: space-between; gap: 8px; font-size: 11px; color: var(--muted); }
+.u-plan-head h2 span { font-weight: 500; color: var(--muted); }
+.u-plan-big { display: flex; flex-wrap: wrap; align-items: baseline; gap: 10px; }
+.u-plan-big b { color: var(--text); font-weight: 600; }
+.u-plan-pct { font-size: 40px; font-weight: 700; letter-spacing: -0.03em; line-height: 1; color: var(--text); font-variant-numeric: tabular-nums; }
+.u-plan-pct.warn { color: var(--warn); }
+.u-plan-pct.bad { color: var(--failed); }
+.u-plan-bar { display: flex; gap: 2px; height: 10px; border-radius: 5px; background: var(--seg-off); overflow: hidden; }
+.u-plan-bar span { height: 100%; min-width: 2px; }
+.u-plan-bar .you { background: var(--cat-1); }
+.u-plan-bar .you.warn { background: var(--warn); }
+.u-plan-bar .you.bad { background: var(--failed); }
+.u-plan-bar .ns { background: var(--cat-2); }
+.u-plan-bar .pace { background: repeating-linear-gradient(135deg, color-mix(in srgb, var(--cat-1) 50%, transparent) 0 3px, transparent 3px 7px); }
+.u-plan-foot { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 16px; font-size: 12px; color: var(--muted); }
+.u-plan-foot .u-legend { font-size: 12px; color: var(--text-3); }
+.u-plan-others { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: auto; padding-top: 10px; border-top: 1px solid var(--line-soft); font-size: 12px; color: var(--text-3); }
+.u-plan-others b { font-weight: 600; color: var(--text); }
+
+.u-spark { display: flex; flex-direction: column; gap: 4px; }
+.u-spark-chart { margin-top: auto; padding-top: 10px; }
+.u-spark-axis { display: flex; justify-content: space-between; margin-top: 4px; font-family: var(--font-mono); font-size: 10.5px; color: var(--muted); }
+.chart-tip.small { width: 150px; }
+
+.u-over { display: flex; flex-direction: column; gap: 18px; }
+.u-over-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 16px; }
+.u-over-head .u-legend { margin-left: auto; }
+.u-link { border: 0; background: none; padding: 0; font: inherit; font-size: 12px; color: var(--text-3); cursor: pointer; text-decoration: underline; text-decoration-color: var(--line-3); text-underline-offset: 3px; }
+.u-link:hover { color: var(--text); }
+.u-legend i.line-key { width: 14px; height: 2px; border-radius: 1px; }
+.u-legend i.line-key.s1 { background: var(--cat-1); }
+.u-legend i.line-key.s2 { background: var(--cat-2); }
+.u-legend i.bar-key { width: 9px; height: 9px; border-radius: 2px; background: color-mix(in srgb, var(--cat-1) 26%, var(--surface)); }
+.u-kpis { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 16px; }
+@media (max-width: 900px) { .u-kpis { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+.u-kpi { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.u-kpi-label { font-size: 12px; font-weight: 500; color: var(--muted); }
+.u-kpi-value { font-size: 22px; font-weight: 700; letter-spacing: -0.02em; line-height: 1.2; color: var(--text); font-variant-numeric: tabular-nums; }
+.u-kpi-sub { font-size: 12px; color: var(--text-3); }
+.daychart .combo-bar { fill: color-mix(in srgb, var(--cat-1) 24%, var(--surface)); }
+.daychart svg.hovering .combo-bar { fill: color-mix(in srgb, var(--cat-1) 16%, var(--surface)); }
+.daychart svg.hovering .combo-bar.on { fill: color-mix(in srgb, var(--cat-1) 40%, var(--surface)); }
+.daychart .combo-bar-proj { fill: none; stroke: color-mix(in srgb, var(--cat-1) 55%, var(--surface)); stroke-width: 1.5px; stroke-dasharray: 3 3; }
+.daychart .proj-line.s2 { stroke: var(--cat-2); }
+.daychart .proj-dot.s2 { stroke: var(--cat-2); }
+
+.u-heat-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); gap: 5px; }
+.u-heat-dow { padding-bottom: 2px; font-size: 11px; color: var(--muted); text-align: center; }
+.u-heat-cell { height: 32px; display: flex; align-items: center; justify-content: center; border-radius: 6px; background: var(--tag-bg); font-size: 11.5px; font-weight: 500; color: var(--text-3); font-variant-numeric: tabular-nums; }
+.u-heat-grid.compact .u-heat-cell { height: 22px; font-size: 10.5px; }
+.u-heat-cell.blank { background: none; }
+.u-heat-cell.l1 { background: color-mix(in srgb, var(--cat-1) 18%, var(--surface)); color: var(--text-2); }
+.u-heat-cell.l2 { background: color-mix(in srgb, var(--cat-1) 36%, var(--surface)); color: var(--text); }
+.u-heat-cell.l3 { background: color-mix(in srgb, var(--cat-1) 64%, var(--surface)); color: #fff; font-weight: 600; }
+.u-heat-cell.l4 { background: var(--cat-1); color: #fff; font-weight: 600; }
+.u-heat-cell.today { outline: 1.5px dashed var(--cat-1); outline-offset: -1.5px; }
+.u-heat-key { display: flex; align-items: center; gap: 4px; margin-top: 12px; font-size: 11px; color: var(--muted); }
+.u-heat-key .u-heat-cell { display: inline-block; width: 12px; height: 12px; border-radius: 3px; }
+
+.u-sum { display: flex; flex-direction: column; gap: 2px; }
+.u-sum h3 { margin: 14px 0 4px; font-size: 11px; font-weight: 600; letter-spacing: 0.06em; text-transform: uppercase; color: var(--muted); }
+.u-sum h3:first-child { margin-top: 0; }
+.u-sum-row { display: flex; justify-content: space-between; gap: 12px; padding: 3px 0; font-size: 12.5px; color: var(--text-2); }
+.u-sum-row b { font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.u-sum .u-stack { height: 8px; margin: 4px 0 8px; }
+.u-sum-models { display: flex; flex-wrap: wrap; gap: 4px 14px; font-family: var(--font-mono); font-size: 11.5px; color: var(--text-3); }
+.u-sum-models span { display: inline-flex; align-items: center; gap: 6px; }
+.u-sum-models i { width: 8px; height: 8px; border-radius: 2px; }
 
 .u-chart { flex: 1 1 640px; display: flex; flex-direction: column; gap: 16px; }
 .u-chart-head { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
@@ -1579,6 +1650,19 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .daychart .flow-dot.s1 { fill: var(--cat-1); }
 .daychart .flow-dot.s2 { fill: var(--cat-2); }
 .flow-legend { margin-top: -6px; }
+/* Usage page series colors: your sessions in indigo, Night Shift (Claude's runs) in Claude's terracotta. */
+.usage-page { --cat-1: #7383f2; --cat-2: #d06a48; }
+@media (prefers-color-scheme: light) { .usage-page { --cat-1: #4555d6; --cat-2: #c45a38; } }
+/* Trends: a quiet line of text under the chart title. The unfinished day or week: a dotted run
+   from the last finished point to a hollow dot where it's heading. */
+.trend { font-size: 12px; color: var(--muted); }
+.trend b { font-weight: 600; color: var(--text-2); }
+.daychart .proj-line { fill: none; stroke-width: 2px; stroke-linecap: round; stroke-dasharray: 0.1 5; }
+.daychart .proj-line.s1 { stroke: var(--cat-1); }
+.daychart .proj-dot { fill: var(--surface); stroke-width: 2px; }
+.daychart .proj-dot.s1 { stroke: var(--cat-1); }
+.u-legend .proj-key { width: 8px; height: 8px; border-radius: 999px; background: none; border: 2px solid var(--cat-1); box-sizing: border-box; }
+.daychart .flow-line { stroke-width: 2px; }
 .daychart svg.hovering .bar.on { opacity: 1; }
 .daychart .avg-line { stroke: var(--line-hover); stroke-width: 1.5; stroke-dasharray: 5 4; }
 .daychart .avg-label { fill: var(--text-3); font-family: inherit; paint-order: stroke; stroke: var(--surface); stroke-width: 4px; }
@@ -1602,9 +1686,12 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .u-table .muted, .u-folder .muted { color: var(--text-3); font-size: 12px; }
 .u-table .strong, .u-folder .strong { font-weight: 600; color: var(--text); }
 .u-folders { display: flex; flex-direction: column; }
-.u-folder { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 64px 80px; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line-soft); font-variant-numeric: tabular-nums; }
+.u-folder { display: grid; grid-template-columns: minmax(0, 1.2fr) minmax(0, 1fr) 48px 80px 80px; align-items: center; gap: 12px; padding: 9px 0; border-top: 1px solid var(--line-soft); font-variant-numeric: tabular-nums; }
 .u-folder .name { font-family: var(--font-mono); font-size: 12px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .u-folder .strong, .u-folder .muted { text-align: right; }
+.u-folder-head { padding: 0 0 6px; border-top: 0; font-size: 11.5px; font-weight: 500; color: var(--muted); }
+.u-folder-head span:nth-child(n+3) { text-align: right; }
+.u-folder .name.muted { color: var(--muted); font-size: 12px; }
 .u-meter { height: 8px; border-radius: 4px; background: var(--tag-bg); overflow: hidden; }
 .u-meter span { display: block; height: 100%; border-radius: 4px; background: var(--cat-1); }
 .u-more { align-self: flex-start; }
@@ -2588,3 +2675,10 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .cost-prompt summary { cursor: pointer; font-size: 12px; font-weight: 600; }
 .cost-prompt pre { margin: 6px 0 0; max-height: 280px; overflow: auto; padding: 8px 10px; border-radius: 6px; background: var(--fact-bg); font-size: 11.5px; line-height: 1.45; white-space: pre-wrap; word-break: break-word; }
 .cost-step-plain { display: flex; justify-content: space-between; gap: 8px; font-size: 12px; padding: 4px 2px; }
+
+/* Several projects on the board: the project's color as an edge inside the card's left border. An inset
+   shadow follows the rounded corners, and the color is softened toward the card so a red project doesn't
+   read as a failed run (those get a full red border). Last in the file so it wins over the state rules. */
+.card.has-proj { --proj-edge: color-mix(in srgb, var(--proj) 72%, var(--card)); box-shadow: inset 3px 0 0 var(--proj-edge); }
+.card.has-proj:hover { --proj-edge: var(--proj); }
+.card.has-proj .card-proj { opacity: 0.85; }

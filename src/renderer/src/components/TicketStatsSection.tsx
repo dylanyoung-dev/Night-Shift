@@ -1,18 +1,18 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState } from 'react'
 import type { TicketBucket, TicketStats } from '../../../shared/types'
 import { fmt } from './UsageView'
-import { smoothBand, smoothLine, type Pt } from './chartCurve'
+import { elapsedOf, niceMax, projectCurrent, smoothBand, smoothLine, type Pt } from './chartCurve'
 
 const dayLabel = (d: string, opts: Intl.DateTimeFormatOptions): string => new Date(`${d}T12:00:00`).toLocaleDateString([], opts)
-const one = (n: number): string => (n >= 10 ? String(Math.round(n)) : n.toFixed(1).replace(/\.0$/, ''))
-function duration(ms: number): string {
+export const one = (n: number): string => (n >= 10 ? String(Math.round(n)) : n.toFixed(1).replace(/\.0$/, ''))
+export function duration(ms: number): string {
   const m = Math.round(ms / 60_000)
   if (m < 60) return `${m}m`
   const h = Math.floor(m / 60)
   return `${h}h ${String(m % 60).padStart(2, '0')}m`
 }
 
-type Measure = 'count' | 'points' | 'tokens' | 'runs' | 'sessions'
+export type Measure = 'count' | 'points' | 'tokens' | 'runs' | 'sessions'
 const MEASURES: { id: Measure; label: string; hint: string }[] = [
   { id: 'count', label: 'Tickets done', hint: 'Tickets moved to a Done state' },
   { id: 'points', label: 'Points done', hint: 'Estimate points of the tickets done' },
@@ -22,7 +22,7 @@ const MEASURES: { id: Measure; label: string; hint: string }[] = [
 ]
 const isAverage = (m: Measure): boolean => m === 'tokens' || m === 'runs' || m === 'sessions'
 // Averages are over the tickets that had a Night Shift run; null when there were none.
-function measure(b: TicketBucket, m: Measure): number | null {
+export function measure(b: TicketBucket, m: Measure): number | null {
   if (m === 'count') return b.count
   if (m === 'points') return b.points
   if (!b.agented) return null
@@ -61,116 +61,13 @@ export function useTicketStats(days: number, tick: number, refreshTick = 0): { s
   return { stats, supported: Boolean(api.getTicketStats) }
 }
 
-export function TicketTiles({ stats, supported, days }: { stats: TicketStats | null; supported: boolean; days: number }): JSX.Element {
-  if (!supported) return <div className="empty">Restart Night Shift to see completed tickets.</div>
-  if (!stats) return <div className="note">Loading completed tickets…</div>
-  const weekDiff = stats.thisWeek - stats.lastWeek
-  const rangeCount = stats.tickets.length
-  return (
-    <>
-      {stats.error && <div className="banner inline">{stats.error}</div>}
-      <div className="u-tiles">
-        <section className="u-card u-tile">
-          <h3 className="u-tile-label">Done today</h3>
-          <span className="u-tile-value">{stats.today}</span>
-          <span className="u-tile-sub">Since midnight, moved to a Done state in Linear</span>
-        </section>
-        <section className="u-card u-tile">
-          <h3 className="u-tile-label">Done this week</h3>
-          <span className="u-tile-row">
-            <span className="u-tile-value">{stats.thisWeek}</span>
-            {(stats.lastWeek > 0 || stats.thisWeek > 0) && (
-              <span className="u-delta">
-                {weekDiff >= 0 ? '+' : '−'}
-                {Math.abs(weekDiff)} vs last week so far
-              </span>
-            )}
-          </span>
-          <span className="u-tile-sub">Since Monday · last week {stats.lastWeek}</span>
-        </section>
-        <section className="u-card u-tile">
-          <h3 className="u-tile-label">Tokens per ticket</h3>
-          <span className="u-tile-value">{stats.withAgents ? fmt(stats.avgTokens) : '–'}</span>
-          <span className="u-tile-sub">
-            {stats.withAgents
-              ? `${fmt(stats.avgOutput)} written by Claude${stats.tokensPerPoint !== null ? ` · ${fmt(stats.tokensPerPoint)} per point` : ''}`
-              : 'No completed tickets with Night Shift runs yet'}
-          </span>
-        </section>
-        <section className="u-card u-tile">
-          <h3 className="u-tile-label">Agents per ticket</h3>
-          <span className="u-tile-value">{stats.withAgents ? one(stats.avgRuns) : '–'}</span>
-          <span className="u-tile-sub">
-            {stats.withAgents ? `Runs on average · ${one(stats.avgSessions)} Claude sessions · ${duration(stats.avgAgentMs)} of agent time` : 'Runs and Claude sessions on each ticket'}
-          </span>
-        </section>
-        <section className="u-card u-tile">
-          <h3 className="u-tile-label">Done with agents · {days} days</h3>
-          <span className="u-tile-value">{rangeCount ? `${Math.round((stats.withAgents / rangeCount) * 100)}%` : '–'}</span>
-          <span className="u-tile-sub">
-            {stats.withAgents} of {rangeCount} completed tickets had a Night Shift run
-          </span>
-        </section>
-      </div>
-    </>
-  )
-}
-
-export function TicketChartCard({ stats, days }: { stats: TicketStats | null; days: number }): JSX.Element | null {
-  const [by, setBy] = useState<'day' | 'week'>('day')
-  const [m, setM] = useState<Measure>('count')
-  const [asTable, setAsTable] = useState(false)
-  if (!stats) return null
-  const points: Point[] =
-    by === 'day'
-      ? stats.daily.map((d) => ({ ...d, key: d.date, label: dayLabel(d.date, { month: 'short', day: 'numeric' }), long: dayLabel(d.date, { weekday: 'short', month: 'short', day: 'numeric' }) }))
-      : stats.weekly.map((w) => ({ ...w, key: w.start, label: dayLabel(w.start, { month: 'short', day: 'numeric' }), long: `Week of ${dayLabel(w.start, { month: 'short', day: 'numeric' })}` }))
-  const rangeCount = stats.tickets.length
-  const label = MEASURES.find((x) => x.id === m)?.label ?? ''
-
-  return (
-    <section className="u-card u-chart" aria-labelledby="u-tchart">
-      <div className="u-chart-head">
-        <div className="u-chart-title">
-          <h2 id="u-tchart">{label}</h2>
-          <span className="note">
-            {rangeCount} done in the last {days} days{by === 'week' ? ' · weeks start Monday' : ''}
-            {isAverage(m) ? ' · averages over tickets with Night Shift runs' : ''}
-          </span>
-        </div>
-        <select className="u-select" value={m} onChange={(e) => setM(e.target.value as Measure)} aria-label="Measure" title={MEASURES.find((x) => x.id === m)?.hint}>
-          {MEASURES.map((x) => (
-            <option key={x.id} value={x.id}>
-              {x.label}
-            </option>
-          ))}
-        </select>
-        <div className="u-seg small" role="group" aria-label="Per">
-          <button type="button" aria-pressed={by === 'day'} onClick={() => setBy('day')}>
-            Per day
-          </button>
-          <button type="button" aria-pressed={by === 'week'} onClick={() => setBy('week')}>
-            Per week
-          </button>
-        </div>
-        <label className="u-check">
-          <input type="checkbox" checked={asTable} onChange={(e) => setAsTable(e.target.checked)} />
-          Show tickets
-        </label>
-      </div>
-      {asTable ? <TicketTable stats={stats} /> : <LineChart points={points} m={m} unit={by} />}
-    </section>
-  )
-}
-
-function niceMax(v: number): number {
-  const p = 10 ** Math.floor(Math.log10(v))
-  for (const k of [1, 2, 2.5, 5, 10]) if (k * p >= v) return k * p
-  return 10 * p
+// The chart points for one day each.
+export function dayPoints(stats: TicketStats): Point[] {
+  return stats.daily.map((d) => ({ ...d, key: d.date, label: dayLabel(d.date, { month: 'short', day: 'numeric' }), long: dayLabel(d.date, { weekday: 'short', month: 'short', day: 'numeric' }) }))
 }
 
 // One 2px line with a dot per day or week. An average leaves a gap where no tickets had agent runs.
-function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'day' | 'week' }): JSX.Element {
+export function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'day' | 'week' }): JSX.Element {
   const wrapRef = useRef<HTMLDivElement>(null)
   const gid = useId().replace(/:/g, '')
   const [width, setWidth] = useState(800)
@@ -189,7 +86,14 @@ function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'da
   const plotW = Math.max(100, width - pad.l - pad.r)
   const plotH = H - pad.t - pad.b
   const vals = points.map((p) => measure(p, m))
-  const top = Math.max(0, ...vals.map((v) => v ?? 0))
+  // The last day or week isn't over. Counts are drawn where they're heading (done so far plus a usual
+  // amount for the time left); averages as they stand. Either way as a hollow dot past a dashed line,
+  // so a Monday morning doesn't look like a collapse.
+  const last = points.length - 1
+  const current = last >= 1 ? points[last] : null
+  const recent = vals.slice(Math.max(0, last - (unit === 'week' ? 4 : 7)), last).filter((v): v is number => v !== null)
+  const projected = !current ? null : isAverage(m) ? vals[last] : projectCurrent(vals[last] ?? 0, elapsedOf(current.key, unit === 'week' ? 7 : 1), recent)
+  const top = Math.max(0, projected ?? 0, ...vals.map((v) => v ?? 0))
   const max = isAverage(m) ? niceMax(Math.max(top, m === 'tokens' ? 1000 : 1)) : Math.max(4, niceMax(Math.max(top, 1)))
   const step = points.length > 1 ? plotW / (points.length - 1) : 0
   const x = (i: number): number => (points.length > 1 ? pad.l + i * step : pad.l + plotW / 2)
@@ -201,6 +105,7 @@ function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'da
   const runs: Pt[][] = []
   let run: Pt[] = []
   vals.forEach((v, i) => {
+    if (current && i === last) return
     if (v === null) {
       if (run.length) runs.push(run)
       run = []
@@ -212,8 +117,8 @@ function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'da
   const segments = runs.map(smoothLine)
   const area = !isAverage(m) && runs[0] ? smoothBand(runs[0], runs[0].map(([px]) => [px, y(0)] as Pt)) : null
 
-  // A dashed average line for counts (not for measures that are averages already).
-  const avg = !isAverage(m) && points.length ? vals.reduce<number>((sum, v) => sum + (v ?? 0), 0) / points.length : 0
+  const before = current ? vals[last - 1] : null
+  const now = unit === 'week' ? 'this week so far' : 'today so far'
 
   const h = hover !== null ? points[hover] : null
   const hv = hover !== null ? vals[hover] : null
@@ -230,11 +135,11 @@ function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'da
         setHover(Math.min(points.length - 1, Math.max(0, i)))
       }}
     >
-      <svg width={width} height={H} role="img" aria-label={`${label} per ${unit}, ${points.length} points${avg > 0 ? `, average ${one(avg)}` : ''}`}>
+      <svg width={width} height={H} role="img" aria-label={`${label} per ${unit}, ${points.length} points`}>
         <defs>
           <linearGradient id={`${gid}-fill`} x1="0" x2="0" y1="0" y2="1">
-            <stop offset="0%" className="stop-s1" stopOpacity={0.4} />
-            <stop offset="100%" className="stop-s1" stopOpacity={0.04} />
+            <stop offset="0%" className="stop-s1" stopOpacity={0.2} />
+            <stop offset="100%" className="stop-s1" stopOpacity={0.02} />
           </linearGradient>
         </defs>
         {ticks.map((t) => (
@@ -253,27 +158,34 @@ function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'da
           ) : null
         )}
         {area && <path d={area} fill={`url(#${gid}-fill)`} />}
-        {avg > 0 && (
-          <g>
-            <line x1={pad.l} x2={pad.l + plotW} y1={y(avg)} y2={y(avg)} className="avg-line" />
-            <text x={pad.l + plotW} y={y(avg) - 6} textAnchor="end" className="axis avg-label">
-              Avg {one(avg)} a {unit}
-            </text>
-          </g>
-        )}
         {segments.map((d) => (
           <path key={d} d={d} className="line" />
         ))}
         {hover !== null && <line x1={x(hover)} x2={x(hover)} y1={pad.t} y2={pad.t + plotH} className="crosshair" />}
+        {current && projected !== null && (
+          <g className="proj">
+            {before !== null && <line x1={x(last - 1)} y1={y(before)} x2={x(last)} y2={y(projected)} className="proj-line s1" />}
+            <circle cx={x(last)} cy={y(projected)} r={hover === last ? 5.5 : 4.5} className="proj-dot s1" />
+          </g>
+        )}
         {vals.map((v, i) =>
-          v === null || (points.length > 14 && hover !== i) ? null : (
+          v === null || (current && i === last) || (points.length > 14 && hover !== i) ? null : (
             <circle key={points[i].key} cx={x(i)} cy={y(v)} r={hover === i ? 5 : 3.5} className="dot" />
           )
         )}
       </svg>
       {h && hover !== null && (
         <div className="chart-tip" style={{ left: Math.min(width - 210, Math.max(0, x(hover) - 100)) }}>
-          <div className="tip-head">{h.long}</div>
+          <div className="tip-head">
+            {h.long}
+            {current && hover === last ? ` · ${now}` : ''}
+          </div>
+          {current && hover === last && !isAverage(m) && projected !== null && (
+            <div className="tip-row">
+              <span>Heading for</span>
+              <b>{show(projected, m)}</b>
+            </div>
+          )}
           <div className="tip-row">
             <span>{label}</span>
             <b>{hv === null ? '–' : show(hv, m)}</b>
@@ -306,7 +218,7 @@ function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'da
   )
 }
 
-function TicketTable({ stats }: { stats: TicketStats }): JSX.Element {
+export function TicketTable({ stats }: { stats: TicketStats }): JSX.Element {
   if (!stats.tickets.length) return <div className="note">No tickets completed in this range.</div>
   return (
     <div className="usage-table-wrap">
