@@ -32,6 +32,8 @@ const api: NightShiftApi = {
   getTicketStats: (days: number, refresh?: boolean) => ipcRenderer.invoke('usage:tickets', days, refresh),
   getTicketCost: (issueId: string) => ipcRenderer.invoke('usage:ticket-cost', issueId),
   getTicketCostDetail: (issueId: string) => ipcRenderer.invoke('usage:ticket-cost-detail', issueId),
+  getFactoryReport: (weeks: number) => ipcRenderer.invoke('usage:factory', weeks),
+  saveUsageMarkers: (markers: unknown) => ipcRenderer.invoke('usage:markers', markers),
   onTicketStats: (cb: (days: number, stats: TicketStats) => void) => listen<[number, TicketStats]>('ticket-stats', cb),
   onIssueSynced: (cb: (issueId: string) => void) => listen<[string]>('issue-synced', cb),
   getMcpInfo: () => ipcRenderer.invoke('mcp:info'),

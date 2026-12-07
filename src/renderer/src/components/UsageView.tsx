@@ -4,6 +4,7 @@ import { ComboChart, Sparkline, TicketHeatmap, type ComboDay } from './UsageChar
 import { Icon } from './Icons'
 import { elapsedOf, niceMax, projectCurrent, smoothBand, smoothLine, trendOf, type Pt } from './chartCurve'
 import TrendChip from './TrendChip'
+import FactoryView from './FactoryView'
 import type { PlanLimits, TicketStats, TokenCounts, UsageDay, UsageReport } from '../../../shared/types'
 
 type Metric = 'all' | 'work' | 'output' | 'cacheRead' | 'messages'
@@ -38,6 +39,21 @@ const dayLabel = (d: string, opts: Intl.DateTimeFormatOptions): string => new Da
 
 export default function UsageView(): JSX.Element {
   const api = window.nightShift
+  const [page, setPage] = useState<'overview' | 'factory'>(() => {
+    try {
+      return localStorage.getItem('nightshift.usagePage') === 'factory' ? 'factory' : 'overview'
+    } catch {
+      return 'overview'
+    }
+  })
+  const choosePage = (p: 'overview' | 'factory'): void => {
+    setPage(p)
+    try {
+      localStorage.setItem('nightshift.usagePage', p)
+    } catch {
+      /* not kept */
+    }
+  }
   const [days, setDays] = useState(30)
   const [report, setReport] = useState<UsageReport | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -98,12 +114,22 @@ export default function UsageView(): JSX.Element {
       <header className="u-head">
         <div className="u-head-title">
           <h1>Usage</h1>
-          <span className="note">
+          <div className="u-seg small" role="tablist" aria-label="Usage page">
+            <button type="button" role="tab" aria-selected={page === 'overview'} aria-pressed={page === 'overview'} onClick={() => choosePage('overview')}>
+              Overview
+            </button>
+            <button type="button" role="tab" aria-selected={page === 'factory'} aria-pressed={page === 'factory'} onClick={() => choosePage('factory')}>
+              Factory cost
+            </button>
+          </div>
+          {page === 'overview' && <span className="note">
             {report ? statusLine(report) : 'Reading Claude Code’s session logs on this machine.'}
             {report ? ` Synced ${clock(report.generatedAt)}` : ''}
             {stats ? ` · tickets ${clock(stats.generatedAt)}` : ''}
-          </span>
+          </span>}
         </div>
+        {page === 'overview' && (
+        <>
         <div className="u-seg" role="group" aria-label="Date range">
           {RANGES.map((r) => (
             <button key={r} type="button" aria-pressed={days === r} onClick={() => setDays(r)}>
@@ -126,9 +152,16 @@ export default function UsageView(): JSX.Element {
             {checking ? 'Checking…' : 'Check now'}
           </button>
         )}
+        </>
+        )}
       </header>
 
       <div className="u-scroll">
+        {page === 'factory' ? (
+          <div className="u-body">
+            <FactoryView />
+          </div>
+        ) : (
         <div className="u-body">
           {error && <div className="empty">{error}</div>}
           {stats?.error && <div className="banner inline">{stats.error}</div>}
@@ -185,6 +218,7 @@ export default function UsageView(): JSX.Element {
             </>
           )}
         </div>
+        )}
       </div>
     </div>
   )

@@ -5,7 +5,7 @@ import { appendFileSync, mkdirSync, readFileSync, readdirSync, rmSync, statSync,
 import { isAbsolute, join, normalize } from 'path'
 import { homedir, hostname } from 'os'
 import { CLAUDE_RUN_FLAGS, DEFAULT_WORKTREE_PATH, FINISH_RUN_EXIT_CODE, globalRunKey, isActiveRun, resumableStep, setLabel } from '../shared/types'
-import type { LinearIssue, Run, RunStep, StepDef, StepSet, WorktreeMode } from '../shared/types'
+import type { LinearIssue, Run, RunStep, RunUsage, StepDef, StepSet, WorktreeMode } from '../shared/types'
 import { ClaudeStreamFormatter, needsYou, parseClaudeCommand } from './claudeStream'
 import { planAfterRun, type FailurePlan } from './failure'
 import { noteStreamOutput } from './limits'
@@ -105,6 +105,16 @@ export class Runner {
 
   list(): Run[] {
     return this.runs
+  }
+
+  // Stores measured usage on finished runs (see factory report) and saves the history.
+  setUsage(usage: Map<string, RunUsage>): void {
+    if (!usage.size) return
+    for (const r of this.runs) {
+      const u = usage.get(r.id)
+      if (u) r.usage = u
+    }
+    this.saveHistory()
   }
 
   get(runId: string): Run | undefined {

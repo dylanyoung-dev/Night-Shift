@@ -463,6 +463,55 @@ export interface Run {
   logTail: string
   interactive?: boolean // the current Claude step accepts messages
   waiting?: { reason: string; since: number } | null // last part of the output, for the UI
+  usage?: RunUsage // what it cost, worked out from its Claude session logs once it finished (see factory.ts)
+}
+
+// One finished run's numbers for the factory cost charts, kept on the run so they can be charted
+// without reading the session logs again. Includes the sub-agents its steps started.
+export interface RunUsage {
+  cost: number // US dollars at API list prices
+  cacheWriteCost: number // the part of cost that was cache writes
+  calls: number // API calls
+  opusCalls: number // API calls made by an Opus model
+  startContext: number | null // tokens the first Claude step was shown on its first API call; null: no Claude session found
+  sessions: number // Claude sessions found for it
+  missing: number // Claude sessions whose logs aren't on this machine
+}
+
+// A dated note drawn as a line on the factory cost charts ("IGN-1178 merged"), to compare before and after.
+export interface UsageMarker {
+  id: string
+  date: string // YYYY-MM-DD
+  note: string
+}
+
+// Week-by-week factory cost, from the runs' stored usage. Weeks start Monday; the last is this week, so far.
+export interface FactoryWeek {
+  week: string // Monday, YYYY-MM-DD
+  runs: number
+  cost: number
+  avgCost: number | null // null: no runs that week
+  avgCalls: number | null
+  avgStartContext: number | null
+  cacheWriteShare: number | null // cache writes as a share of cost, 0..1
+  opusCallShare: number | null // share of API calls made by Opus, 0..1
+}
+export interface FactoryAction {
+  name: string
+  runs: number
+  cost: number
+  weeks: FactoryWeek[] // one per report week
+  // The latest week's average starting context against the week before, when it grew more than 10%.
+  contextAlert: { week: string; from: number; to: number; change: number } | null
+}
+export interface FactoryReport {
+  generatedAt: number
+  weeks: string[] // the Mondays covered, oldest first
+  actions: FactoryAction[]
+  perTicket: { week: string; tickets: number; avgCost: number | null }[] // tickets by the week of their last run
+  markers: UsageMarker[]
+  runs: number // runs counted
+  unmeasured: number // finished runs in range whose Claude session logs aren't on this machine
 }
 
 export interface RepoBranches {
@@ -555,6 +604,7 @@ export interface AgentCost extends CostTokens {
   agentType?: string // sub-agents: the agent type (Explore, reviewer, …)
   model: string // the model that cost the most here
   models: Record<string, number> // cost per model
+  modelCalls: Record<string, number> // API calls per model
   startedAt?: number
   endedAt?: number
   prompt: string // the first message it was given (shortened when long)
@@ -587,6 +637,20 @@ export interface TicketCostDetail {
   byAgent: { name: string; kind: 'step' | 'subagent'; count: number; cost: number; tokens: number; models: Record<string, number> }[] // per step name and sub-agent type, most cost first
   runs: RunCostDetail[] // newest first
   missing: number // Claude sessions whose logs aren't on this machine
+  findings: CostFinding[] // the Analyze checks, most cost first
+}
+
+// One thing the Analyze checks on the Cost tab flagged in a ticket's runs (scripted, no model call).
+export type CostFindingKind = 'context' | 'repeat-command' | 'hook-retry' | 'unused-skill' | 'subagent' | 'opus-shell' | 'cache-write' | 'repeat-read'
+export interface CostFinding {
+  kind: CostFindingKind
+  runId: string
+  run: string // "Build · Dec 4, 3:12 PM"
+  where?: string // the step (and sub-agent) it's in
+  title: string
+  numbers: string // the numbers behind it
+  look: string // one line on what to look at
+  cost: number // dollars it accounts for (an estimate for context it carried)
 }
 
 // Tickets completed in Linear, and what Night Shift's agents spent on them.
@@ -751,6 +815,8 @@ export interface NightShiftApi {
   getTicketStats?(days: number, refresh?: boolean): Promise<TicketStats> // refresh: rebuild now and wait
   getTicketCost?(issueId: string): Promise<TicketCost | { error: string }> // tokens and API-price cost of the ticket's runs
   getTicketCostDetail?(issueId: string): Promise<TicketCostDetail | { error: string }> // the Cost tab: runs, steps and sub-agents taken apart
+  getFactoryReport?(weeks: number): Promise<FactoryReport | { error: string }> // Usage › Factory cost
+  saveUsageMarkers?(markers: UsageMarker[]): Promise<UsageMarker[] | { error: string }>
   onTicketStats?(cb: (days: number, stats: TicketStats) => void): () => void // a background rebuild finished
   onIssueSynced?(cb: (issueId: string) => void): () => void // one ticket was re-read from Linear (after a run step, an edit…)
   getMcpInfo?(): Promise<{ enabled: boolean; running: boolean; config: string }> // Claude Desktop's MCP setup

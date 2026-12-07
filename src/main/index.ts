@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, nativeImage, nativeTheme, No
 import { hostname } from 'os'
 import { basename, dirname, join } from 'path'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'fs'
-import type { BoardData, HostMachineSettings, ImportGroupKey, IssueUpdate, LinearIssue, LinearState, NightShiftProject, PrDraftComment, PrStatus, RemoteTarget, Run, SaveConflict, Settings, SettingsUpdate, SharedSettings, StepSet, StepsFile, TicketCost } from '../shared/types'
+import type { BoardData, HostMachineSettings, ImportGroupKey, IssueUpdate, LinearIssue, LinearState, NightShiftProject, PrDraftComment, PrStatus, RemoteTarget, Run, SaveConflict, Settings, SettingsUpdate, SharedSettings, StepSet, StepsFile, TicketCost, TicketCostDetail, FactoryReport, RunUsage, UsageMarker } from '../shared/types'
 import { ASK_AGENT_ACTION, CLAUDE_RUN_FLAGS, globalRunKey, isActiveRun } from '../shared/types'
 import { projectForIssue, projectWhere, selectionKey } from '../shared/projects'
 import { getGithubToken, getLinearKey, getSettings, migrateLooseSecrets, updateSettings } from './settings'
@@ -13,6 +13,7 @@ import { cleanupWorktrees } from './worktreeCleanup'
 import { fetchPrStatuses, mergePr, cancelPrChecks, fetchPrFiles, submitPrReview } from './github'
 import { getUsage, sessionCosts, sessionTotals, usageProgress } from './usage'
 import { ticketCostDetail } from './ticketCostDetail'
+import { cleanMarkers, factoryReport, needsUsage, usageFromDetail, weeksBetween } from '../shared/factoryReport'
 import { McpServer } from './mcpServer'
 import { cachedTicketStats, onTicketStatsUpdated, refreshTicketStats, TICKET_STATS_EVERY } from './ticketStats'
 import { checkLimits, getLimits, loadLimits, onLimitsChange } from './limits'
@@ -175,7 +176,10 @@ const runner: Runner = new Runner({
     await moveIssue(key, issueId, state.id)
     await syncIssue(key, issueId)
   },
-  onRuns: (runs) => send('runs', runs),
+  onRuns: (runs) => {
+    send('runs', runs)
+    if (runs.some(needsUsage)) measureSoon()
+  },
   onTicketsChanged: (run, ticket) => queueTicketSync(ticket !== undefined ? ticket : run.global ? null : run.issueId),
   onOutput: (runId, chunk) => send('run-output', runId, chunk),
   onWaiting: (run) => notifyWaiting(run.id, run.identifier, run.waiting?.reason ?? 'Claude needs you'),
@@ -432,7 +436,11 @@ function applyMcp(): void {
         },
         saveActions: async (sets, revs) =>
           remoteMode() ? viaHost<StepsFile>('POST', '/actions', { sets, revs }) : saveStepsHere(sets, revs, `Claude Desktop on ${thisMachine()}`),
-        stateNames: () => allStates.map((s) => s.name)
+        stateNames: () => allStates.map((s) => s.name),
+        ticketCost: (issueId) =>
+          remoteMode() ? viaHostOrThrow<TicketCostDetail>('GET', `/ticket-cost-detail?issueId=${encodeURIComponent(issueId)}`) : ticketCostDetail(runner.list(), issueId),
+        factory: ({ from, to }) =>
+          remoteMode() ? viaHostOrThrow<FactoryReport>('GET', `/factory?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`) : factoryHere(0, { from, to })
       },
       join(app.getPath('userData'), 'mcp.json')
     )
@@ -447,6 +455,61 @@ function usageHere(days: number, refresh: boolean): ReturnType<typeof getUsage> 
 }
 
 // Tokens and API-price cost of every run on one ticket, from the runs' Claude session logs.
+// Usage › Factory cost. Finished runs are measured once from their session logs (the same numbers as
+// the ticket Cost tab) and the result kept on the run, so later reports only read runs.json.
+const markersFile = (): string => join(app.getPath('userData'), 'usage-markers.json')
+function loadMarkers(): UsageMarker[] {
+  try {
+    return cleanMarkers(JSON.parse(readFileSync(markersFile(), 'utf8')))
+  } catch {
+    return []
+  }
+}
+function saveMarkersHere(raw: unknown): UsageMarker[] {
+  const markers = cleanMarkers(raw)
+  writeFileSync(markersFile(), JSON.stringify(markers, null, 2))
+  return markers
+}
+let measuring: Promise<void> | null = null
+function measureRuns(): Promise<void> {
+  measuring ??= (async () => {
+    const all = runner.list()
+    const issues = [...new Set(all.filter(needsUsage).map((r) => r.issueId))]
+    const found = new Map<string, RunUsage>()
+    for (const issueId of issues) {
+      try {
+        const detail = await ticketCostDetail(all, issueId)
+        for (const d of detail.runs) {
+          const run = all.find((r) => r.id === d.runId)
+          if (run && needsUsage(run)) found.set(d.runId, usageFromDetail(d))
+        }
+      } catch (err) {
+        log.warn(`factory: couldn't measure the runs on ${issueId}: ${(err as Error).message}`)
+      }
+    }
+    if (found.size) log.info(`factory: measured ${found.size} runs on ${issues.length} tickets`)
+    runner.setUsage(found)
+  })().finally(() => (measuring = null))
+  return measuring
+}
+// Measures newly finished runs in the background, so the report (and remotes asking the host) don't
+// wait on a pile of session logs. Also runs once after start-up for runs from before this existed.
+let measureTimer: NodeJS.Timeout | null = null
+function measureSoon(ms = 30_000): void {
+  if (measureTimer) return
+  measureTimer = setTimeout(() => {
+    measureTimer = null
+    void measureRuns()
+  }, ms)
+}
+// The last `weeks` weeks, or the weeks from one date to another (YYYY-MM-DD) when given.
+async function factoryHere(weeks: number, range?: { from: string; to: string }): Promise<FactoryReport> {
+  await measureRuns()
+  const span = range ? weeksBetween(range.from, range.to) : Math.min(52, Math.max(4, Math.round(weeks) || 12))
+  if (Array.isArray(span) && !span.length) throw new Error('Give dates as YYYY-MM-DD.')
+  return factoryReport(runner.list(), loadMarkers(), span)
+}
+
 async function ticketCostHere(issueId: string): Promise<TicketCost> {
   const runs = runner
     .list()
@@ -543,6 +606,8 @@ const ops: HostOps = {
   ticketStats: (days, projectId, refresh) => ticketStatsHere(days, projectId, refresh),
   ticketCost: (issueId) => ticketCostHere(issueId),
   ticketCostDetail: (issueId) => ticketCostDetail(runner.list(), issueId),
+  factory: (weeks, range) => factoryHere(weeks, range),
+  saveMarkers: (markers) => saveMarkersHere(markers),
   githubPrs: (urls, refresh, live) => githubPrsHere(urls, refresh, live),
   limits: () => getLimits(),
   checkLimits: () => checkLimits(getSettings().repoPath)
@@ -1130,6 +1195,20 @@ function registerIpc(): void {
       return { error: (err as Error).message }
     }
   })
+  ipcMain.handle('usage:factory', async (_e, weeks: unknown) => {
+    try {
+      return remoteMode() ? await viaHostOrThrow('GET', `/factory?weeks=${Number(weeks) || 12}`) : await factoryHere(Number(weeks))
+    } catch (err) {
+      return { error: (err as Error).message }
+    }
+  })
+  ipcMain.handle('usage:markers', async (_e, markers: unknown) => {
+    try {
+      return remoteMode() ? await viaHostOrThrow('POST', '/markers', { markers }) : saveMarkersHere(markers)
+    } catch (err) {
+      return { error: (err as Error).message }
+    }
+  })
   // A background rebuild finished: show it on the usage page now, not on its next ask.
   onTicketStatsUpdated((days, projectId, stats) => {
     if (!remoteMode() && (projectId ?? '') === selectionKey(getSettings().activeProjectIds)) send('ticket-stats', days, stats)
@@ -1232,6 +1311,7 @@ app.whenReady().then(async () => {
   // Windows only shows notifications for apps with an ID (matches the installer's appId).
   if (process.platform === 'win32') app.setAppUserModelId('dev.dylanyoung.nightshift')
   loadLimits(join(app.getPath('userData'), 'runs', 'logs'))
+  measureSoon(60_000)
   onLimitsChange((l) => send('limits', l))
   registerIpc()
   applyMcp()

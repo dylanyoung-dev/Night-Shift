@@ -3,11 +3,13 @@ import { ACTION_ICON_NAMES } from '../shared/actionIcons'
 import { randomBytes, timingSafeEqual } from 'crypto'
 import { rmSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
-import type { Run, StepSet, StepsFile } from '../shared/types'
+import type { FactoryReport, Run, StepSet, StepsFile, TicketCostDetail } from '../shared/types'
+import { costJson, factoryJson } from './mcpCost'
 import { log } from './log'
 
-// An MCP server for Claude Desktop: the agent runs, their steps and logs, for audits (read-only), and
-// the actions (step sets) to read, create and update.
+// An MCP server for Claude Desktop: the agent runs, their steps and logs, and what they cost (a ticket's
+// Cost tab, the Usage page's weekly factory numbers), for audits (read-only), and the actions (step
+// sets) to read, create and update.
 // Claude Desktop starts local MCP servers as a command over stdio, so it runs the small bridge in
 // resources/mcp-bridge.cjs, which passes each message to this endpoint. The endpoint:
 //  - listens on 127.0.0.1 only, on a random port, with a token made at each start;
@@ -23,6 +25,8 @@ export interface McpOps {
   actions(): Promise<StepsFile> // with revs; from the host when connected to one
   saveActions(sets: StepSet[], revs: Record<string, string>): Promise<StepsFile | { error: string }>
   stateNames(): string[] // the team's Linear states, for an action's states and moveTo
+  ticketCost?(issueId: string): Promise<TicketCostDetail> // the Cost tab; from the host when connected to one
+  factory?(range: { from: string; to: string }): Promise<FactoryReport> // Usage › Factory cost; likewise
   version: string
 }
 
@@ -125,6 +129,32 @@ const TOOLS = [
         context: { type: 'number', description: 'Lines of context around each match (0-10). Default 2.' }
       },
       required: ['query']
+    }
+  },
+  {
+    name: 'get_ticket_cost',
+    description:
+      "A ticket's full cost breakdown from its runs' Claude session logs (the ticket's Cost tab): totals by token kind (input, output, cache write, cache read), by model, by agent and sub-agent type, and per run each step's starting, peak and ending context size, API calls and what filled the context (the first prompt and each tool's results). Includes the Analyze findings. Dollars are at Claude API list prices, an estimate of size rather than a bill.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        ticket: { type: 'string', description: 'Ticket identifier, e.g. IGN-1178.' },
+        runs: { type: 'number', description: 'Newest runs to include in full (1-50). Default 20; totals always cover every run.' }
+      },
+      required: ['ticket']
+    }
+  },
+  {
+    name: 'get_factory_usage',
+    description:
+      "The Usage page's factory cost numbers, week by week (weeks start Monday): per action the runs, total and average cost per run, average API calls, average starting context, share of cost that was cache write and share of calls made by Opus, plus average total cost per ticket and the dated change markers in the range. Flags an action whose average starting context grew more than 10% week over week.",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'string', description: 'First day, YYYY-MM-DD. Default 12 weeks ago.' },
+        to: { type: 'string', description: 'Last day, YYYY-MM-DD. Default today.' },
+        action: { type: 'string', description: 'Only this action (e.g. Build), case-insensitive.' }
+      }
     }
   },
   {
@@ -297,6 +327,22 @@ export class McpServer {
       return r
     }
     switch (name) {
+      case 'get_ticket_cost': {
+        if (!this.ops.ticketCost) throw new Error('Cost data needs a newer Night Shift.')
+        const ticket = str(a.ticket).toUpperCase()
+        if (!ticket) throw new Error('Give a ticket, e.g. IGN-1178.')
+        const run = runs.find((r) => !r.global && r.identifier.toUpperCase() === ticket)
+        if (!run) throw new Error(`No runs on ${ticket} in the history (it keeps the last 200), so there's no cost to show.`)
+        return JSON.stringify(costJson(ticket, await this.ops.ticketCost(run.issueId), num(a.runs, 20, 1, 50)), null, 1)
+      }
+      case 'get_factory_usage': {
+        if (!this.ops.factory) throw new Error('Factory usage needs a newer Night Shift.')
+        const day = (t: number): string => new Date(t).toISOString().slice(0, 10)
+        const from = str(a.from) || day(Date.now() - 12 * 7 * DAY)
+        const to = str(a.to) || day(Date.now())
+        if (![from, to].every((d) => /^\d{4}-\d{2}-\d{2}$/.test(d))) throw new Error('Give from and to as YYYY-MM-DD.')
+        return JSON.stringify(factoryJson(await this.ops.factory({ from, to }), str(a.action)), null, 1)
+      }
       case 'list_runs': {
         const all = filterRuns(runs, a)
         const shown = all.slice(0, num(a.limit, 10, 1, 200))

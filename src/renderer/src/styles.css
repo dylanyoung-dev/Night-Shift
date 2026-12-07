@@ -2682,3 +2682,51 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .card.has-proj { --proj-edge: color-mix(in srgb, var(--proj) 72%, var(--card)); box-shadow: inset 3px 0 0 var(--proj-edge); }
 .card.has-proj:hover { --proj-edge: var(--proj); }
 .card.has-proj .card-proj { opacity: 0.85; }
+
+/* Usage › Factory cost */
+.u-head-title .u-seg { align-self: flex-start; margin: 6px 0 4px; }
+.fc-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px 12px; }
+.fc-toolbar .note { flex: 1 1 320px; }
+.fc-alerts { display: flex; flex-direction: column; gap: 4px; }
+.fc-tabs { display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }
+.fc-tabs button { display: inline-flex; align-items: baseline; gap: 8px; height: 32px; padding: 0 12px; border: 1px solid var(--line); border-radius: 8px; background: transparent; font: inherit; font-size: 13px; font-weight: 500; color: var(--text-2); cursor: pointer; }
+.fc-tabs button:hover { background: var(--raised); color: var(--text); }
+.fc-tabs button[aria-selected='true'] { border-color: var(--accent-line); background: color-mix(in srgb, var(--accent) 8%, transparent); color: var(--text-strong); }
+.fc-tab-sub { font-size: 11.5px; font-weight: 400; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fc-alert-dot { align-self: center; font-size: 10px; color: var(--warn-text); }
+.fc-grid { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 16px 20px; margin-bottom: 16px; }
+@media (max-width: 1100px) { .fc-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
+@media (max-width: 700px) { .fc-grid { grid-template-columns: minmax(0, 1fr); } }
+.fc-cell { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.fc-chart { position: relative; }
+.fc-marker line { stroke: var(--text-3); stroke-width: 1; stroke-dasharray: 2 3; }
+.fc-marker circle { fill: var(--text-3); }
+.fc-tip-mark span { color: var(--on-dark); font-style: italic; }
+.fc-table { max-height: 320px; }
+.fc-table td .note { font-size: 11px; }
+.fc-mark-chip { display: inline-block; max-width: 180px; margin-left: 8px; padding: 0 6px; border-radius: 4px; background: var(--tag-bg); color: var(--text-2); font-size: 11px; overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.usage-table td.fc-jump { color: var(--warn-text); font-weight: 600; }
+.fc-jump-tag { font-size: 11px; }
+.fc-ticket { display: grid; grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); gap: 20px; align-items: start; }
+@media (max-width: 900px) { .fc-ticket { grid-template-columns: minmax(0, 1fr); } }
+.fc-mark-form { display: flex; flex-wrap: wrap; gap: 8px; margin-bottom: 12px; }
+.fc-mark-form input[type='date'] { width: 160px; flex: none; }
+.fc-mark-form input:not([type='date']) { flex: 1 1 240px; }
+.fc-mark-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; }
+.fc-mark-row { display: flex; align-items: center; gap: 10px; min-height: 40px; padding: 4px 0; border-top: 1px solid var(--line-soft); }
+.fc-mark-row.editing input[type='date'] { width: 160px; flex: none; }
+.fc-mark-row.editing input:not([type='date']) { flex: 1 1 auto; }
+.fc-mark-flag { flex: none; width: 2px; height: 16px; border-left: 2px dashed var(--text-3); }
+.fc-mark-date { flex: none; width: 110px; font-size: 12px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.fc-mark-note { flex: 1 1 auto; min-width: 0; font-size: 13px; color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* Cost tab › Analyze */
+.cost-nothing { padding: 10px 12px; border: 1px dashed var(--line-2); border-radius: 8px; font-size: 13px; color: var(--muted); }
+.cost-findings { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.cost-finding { display: flex; flex-direction: column; gap: 3px; padding: 10px 12px; border: 1px solid var(--line); border-left: 3px solid var(--warn-line); border-radius: 8px; background: var(--surface); }
+.cost-finding-top { display: flex; align-items: baseline; gap: 10px; }
+.cost-finding-title { flex: 1 1 auto; min-width: 0; font-size: 13px; font-weight: 600; color: var(--text); overflow-wrap: anywhere; }
+.cost-finding-where { font-size: 11.5px; color: var(--muted); }
+.cost-finding-numbers { font-size: 12px; color: var(--text-2); font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.cost-finding-look { font-size: 12px; color: var(--text-3); }
+.cost-finding-title code { font-family: var(--font-mono); font-size: 12px; font-weight: 500; padding: 0 4px; border-radius: 4px; background: var(--tag-bg); }

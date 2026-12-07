@@ -265,6 +265,11 @@ function AgentBlock({ a, depth = 0 }: { a: AgentCost; depth?: number }): JSX.Ele
   )
 }
 
+// Text with `commands` in it, the backticked parts shown as code.
+function withCode(s: string): JSX.Element[] {
+  return s.split('`').map((part, i) => (i % 2 ? <code key={i}>{part}</code> : <span key={i}>{part}</span>))
+}
+
 export default function CostTab({ issueId, runs }: { issueId: string; runs: Run[] }): JSX.Element {
   const [data, setData] = useState<TicketCostDetail | null>(null)
   const [error, setError] = useState<string | null>(null)
@@ -357,6 +362,36 @@ export default function CostTab({ issueId, runs }: { issueId: string; runs: Run[
                 {data.missing > 0 && `${data.missing} Claude ${data.missing === 1 ? 'session has' : 'sessions have'} no log on this machine and ${data.missing === 1 ? "isn't" : "aren't"} counted. `}
                 {t.unpriced > 0 && `${tokens(t.unpriced)} tokens from models without a known price aren't in the cost.`}
               </div>
+            )}
+
+            {data.findings && (
+              <section className="run-sec" aria-labelledby="cost-analyze">
+                <div className="sec-label" id="cost-analyze">
+                  Analyze<span className="sec-label-note">scripted checks on these runs, most cost first</span>
+                </div>
+                {data.findings.length === 0 ? (
+                  <div className="cost-nothing">Nothing flagged</div>
+                ) : (
+                  <ul className="cost-findings">
+                    {data.findings.map((f, i) => (
+                      <li key={`${f.runId}-${f.kind}-${i}`} className="cost-finding">
+                        <div className="cost-finding-top">
+                          <span className="cost-finding-title">{withCode(f.title)}</span>
+                          <span className="cost-agent-cost" title="What this accounts for, at API list prices">
+                            {money(f.cost)}
+                          </span>
+                        </div>
+                        <div className="cost-finding-where">
+                          {f.run}
+                          {f.where ? ` · ${f.where}` : ''}
+                        </div>
+                        <div className="cost-finding-numbers">{f.numbers}</div>
+                        <div className="cost-finding-look">{f.look}</div>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </section>
             )}
 
             <section className="run-sec">

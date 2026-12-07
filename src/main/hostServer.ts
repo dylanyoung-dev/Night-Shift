@@ -37,6 +37,8 @@ export interface HostOps {
   ticketStats(days: number, projectId: string | null, refresh?: boolean): Promise<unknown>
   ticketCost(issueId: string): Promise<unknown>
   ticketCostDetail(issueId: string): Promise<unknown>
+  factory(weeks: number, range?: { from: string; to: string }): Promise<unknown>
+  saveMarkers(markers: unknown): unknown
   githubPrs(urls: string[], refresh: boolean, live: boolean): Promise<unknown>
   limits(): unknown
   checkLimits(): Promise<unknown>
@@ -347,6 +349,12 @@ export class HostServer {
     if (m === 'GET' && path === '/v1/usage/progress') return send(200, ops.usageProgress() ?? null)
     if (m === 'GET' && path === '/v1/ticket-stats') return send(200, await ops.ticketStats(days, url.searchParams.get('projectId'), url.searchParams.get('refresh') === '1'))
     if (m === 'GET' && path === '/v1/ticket-cost') return send(200, await ops.ticketCost(url.searchParams.get('issueId') ?? ''))
+    if (m === 'GET' && path === '/v1/factory') {
+      const from = url.searchParams.get('from')
+      const to = url.searchParams.get('to')
+      return send(200, await ops.factory(Number(url.searchParams.get('weeks')) || 12, from && to ? { from, to } : undefined))
+    }
+    if (m === 'POST' && path === '/v1/markers') return send(200, ops.saveMarkers(((await readJson(req)) as { markers?: unknown }).markers))
     if (m === 'GET' && path === '/v1/ticket-cost-detail') return send(200, await ops.ticketCostDetail(url.searchParams.get('issueId') ?? ''))
     // Pull request status for remotes, with the host's GitHub token, so every machine shares one set of
     // GitHub calls (and the host's caches) instead of each polling GitHub on its own.
