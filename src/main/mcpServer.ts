@@ -1,9 +1,11 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'http'
+import { GUARD_CHECKS, GUARD_FIELDS, describeGuard, guardProblems, parseGuards } from '../shared/runGuards'
 import { ACTION_ICON_NAMES } from '../shared/actionIcons'
 import { randomBytes, timingSafeEqual } from 'crypto'
 import { rmSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import type { FactoryReport, Run, StepSet, StepsFile, TicketCostDetail } from '../shared/types'
+import { OUTCOME_PR } from '../shared/types'
 import { costJson, factoryJson } from './mcpCost'
 import { log } from './log'
 
@@ -31,6 +33,43 @@ export interface McpOps {
 }
 
 const actionKey = (name: string): string => `action:${name.trim().toLowerCase()}`
+const GUARDS_SCHEMA = {
+  type: 'array',
+  description:
+    "Don't run when: conditions on Linear fields that stop the action starting on a ticket (from the board, Claude or an automation). Any one that holds stops it. " +
+    Object.entries(GUARD_FIELDS)
+      .map(([f, d]) => `${f}: ${d.checks.join('|')}`)
+      .join('; ') +
+    '. is / is-not take a value (label: is means the ticket has that label). Not for global actions.',
+  items: {
+    type: 'object',
+    properties: {
+      field: { type: 'string', enum: Object.keys(GUARD_FIELDS) },
+      check: { type: 'string', enum: Object.keys(GUARD_CHECKS) },
+      value: { type: 'string', description: 'For is / is-not: a name, label, ticket id, number or priority (Urgent, High, Medium, Low).' }
+    },
+    required: ['field', 'check']
+  }
+}
+const STEP_PROPS = {
+  name: { type: 'string' },
+  type: { type: 'string', enum: ['script', 'claude', 'linear'] },
+  run: { type: 'string', description: 'Shell command (script, claude, decision). $TICKET $ID $BRANCH $WORKTREE $BASE $REPO are filled in. A script exiting 78 ends the run as done.' },
+  moveTo: { type: 'string', description: 'Linear state name (linear steps).' },
+  cwd: { type: 'string', enum: ['repo', 'worktree'] },
+  onFail: { type: 'string', enum: ['stop', 'continue'] },
+  only: { type: 'string', enum: ['nightshift', 'agent'], description: 'Run only in that worktree mode.' }
+}
+
+const BRANCH_SCHEMA = {
+  type: 'object',
+  properties: {
+    steps: { type: 'array', items: { type: 'object', properties: STEP_PROPS, required: ['name', 'type'] }, description: 'Script, claude or linear steps.' },
+    then: { type: 'string', enum: ['continue', 'end'], description: 'After the branch: go on to the next step (default) or end the run.' },
+    endAs: { type: 'string', enum: ['done', 'failed'], description: 'With then: end (default failed).' }
+  }
+}
+
 const ACTION_SCHEMA = {
   type: 'object',
   description: 'An action (a set of steps). Leave out optional fields you do not need.',
@@ -49,17 +88,32 @@ const ACTION_SCHEMA = {
       items: {
         type: 'object',
         properties: {
-          name: { type: 'string' },
-          type: { type: 'string', enum: ['script', 'claude', 'linear', 'cleanup'] },
-          run: { type: 'string', description: 'Shell command (script, claude). $TICKET $ID $BRANCH $WORKTREE $BASE $REPO are filled in. A script exiting 78 ends the run as done.' },
-          moveTo: { type: 'string', description: 'Linear state name (linear steps).' },
-          cwd: { type: 'string', enum: ['repo', 'worktree'] },
-          onFail: { type: 'string', enum: ['stop', 'continue'] },
-          only: { type: 'string', enum: ['nightshift', 'agent'], description: 'Run only in that worktree mode.' }
+          ...STEP_PROPS,
+          type: { type: 'string', enum: ['script', 'claude', 'linear', 'cleanup', 'decision'] },
+          ifTrue: { ...BRANCH_SCHEMA, description: 'Decision steps: what runs when the command exits 0.' },
+          ifFalse: { ...BRANCH_SCHEMA, description: 'Decision steps: what runs on any other exit code.' },
+          onError: { type: 'string', enum: ['false', 'fail'], description: "Decision steps: when the command can't run at all (not found), take the false branch (default) or fail the run." }
         },
         required: ['name', 'type']
       }
     },
+    outcomes: {
+      type: 'array',
+      description: 'After a run passes, the first outcome that matches applies to the ticket. Not for global actions.',
+      items: {
+        type: 'object',
+        properties: {
+          name: { type: 'string' },
+          pr: { type: 'string', enum: Object.keys(OUTCOME_PR), description: "The ticket branch's open pull request: any (default), ready (open, not a draft), draft, none, none-or-draft." },
+          moveTo: { type: 'string', description: 'Linear state to move the ticket to.' },
+          addLabel: { type: 'string' },
+          comment: { type: 'string', description: 'Comment posted on the ticket.' },
+          warn: { type: 'boolean', description: 'Mark the run with a warning.' }
+        },
+        required: ['name']
+      }
+    },
+    skipWhen: GUARDS_SCHEMA,
     onFailure: {
       type: 'object',
       description: 'When a run fails: label the ticket, comment and send it back.',
@@ -90,7 +144,7 @@ const TOOLS = [
     inputSchema: {
       type: 'object',
       properties: {
-        limit: { type: 'number', description: 'How many runs (1-200). Default 10.' },
+        limit: { type: 'number', description: 'How many runs (1-500). Default 10.' },
         action: { type: 'string', description: 'Action name, or part of it (case-insensitive).' },
         status: { type: 'string', enum: ['queued', 'running', 'waiting', 'done', 'failed', 'stopped'] },
         ticket: { type: 'string', description: 'Ticket identifier, e.g. IGN-811.' },
@@ -172,6 +226,20 @@ const TOOLS = [
     name: 'get_action_config',
     description: "One action's full configuration and its rev (pass the rev to save_action_config when updating it).",
     inputSchema: { type: 'object', properties: { name: { type: 'string' } }, required: ['name'] }
+  },
+  {
+    name: 'set_action_conditions',
+    description:
+      "Replace one action's \"don't run when\" conditions (skipWhen) without resending the whole action. Send an empty list to remove them. Example: Planner held back until a ticket has a milestone, an estimate and an assignee: [{field:'milestone',check:'empty'},{field:'estimate',check:'empty'},{field:'assignee',check:'empty'}].",
+    inputSchema: {
+      type: 'object',
+      properties: {
+        name: { type: 'string', description: 'The action.' },
+        skipWhen: GUARDS_SCHEMA,
+        rev: { type: 'string', description: "The action's rev from get_action_config, so a change made meanwhile isn't overwritten." }
+      },
+      required: ['name', 'skipWhen']
+    }
   },
   {
     name: 'save_action_config',
@@ -318,12 +386,12 @@ export class McpServer {
   }
 
   private async call(name: string, a: Args): Promise<string> {
-    if (name === 'get_action_configs' || name === 'get_action_config' || name === 'save_action_config') return this.actionTool(name, a)
+    if (name === 'get_action_configs' || name === 'get_action_config' || name === 'save_action_config' || name === 'set_action_conditions') return this.actionTool(name, a)
     const runs = await this.ops.runs()
     const find = (): Run => {
       const id = str(a.runId)
       const r = runs.find((x) => x.id === id)
-      if (!r) throw new Error(`No run "${id}" in the history (it keeps the last 200). Use list_runs to find ids.`)
+      if (!r) throw new Error(`No run "${id}" in the history (it keeps the days set in Settings). Use list_runs to find ids.`)
       return r
     }
     switch (name) {
@@ -332,7 +400,7 @@ export class McpServer {
         const ticket = str(a.ticket).toUpperCase()
         if (!ticket) throw new Error('Give a ticket, e.g. IGN-1178.')
         const run = runs.find((r) => !r.global && r.identifier.toUpperCase() === ticket)
-        if (!run) throw new Error(`No runs on ${ticket} in the history (it keeps the last 200), so there's no cost to show.`)
+        if (!run) throw new Error(`No runs on ${ticket} in the history (it keeps the days set in Settings), so there's no cost to show.`)
         return JSON.stringify(costJson(ticket, await this.ops.ticketCost(run.issueId), num(a.runs, 20, 1, 50)), null, 1)
       }
       case 'get_factory_usage': {
@@ -345,7 +413,7 @@ export class McpServer {
       }
       case 'list_runs': {
         const all = filterRuns(runs, a)
-        const shown = all.slice(0, num(a.limit, 10, 1, 200))
+        const shown = all.slice(0, num(a.limit, 10, 1, 500))
         return JSON.stringify({ matching: all.length, shown: shown.length, runs: shown.map(summary) }, null, 1)
       }
       case 'get_run': {
@@ -424,11 +492,22 @@ export class McpServer {
   private async actionTool(name: string, a: Args): Promise<string> {
     const f = await this.ops.actions()
     const revs = f.revs ?? {}
-    const view = (s: StepSet): Record<string, unknown> => ({ ...s, rev: revs[actionKey(s.name)] ?? null })
+    const view = (s: StepSet): Record<string, unknown> => ({
+      ...s,
+      ...(s.skipWhen?.length ? { skipWhenReads: s.skipWhen.map(describeGuard) } : {}),
+      rev: revs[actionKey(s.name)] ?? null
+    })
     const find = (n: string): StepSet | undefined => f.sets.find((s) => s.name.trim().toLowerCase() === n.trim().toLowerCase())
     if (name === 'get_action_configs')
       return JSON.stringify(
-        { file: f.path, ...(f.error ? { error: f.error } : {}), ...(f.problems?.length ? { problems: f.problems } : {}), linearStates: this.ops.stateNames(), actions: f.sets.map(view) },
+        {
+          file: f.path,
+          ...(f.error ? { error: f.error } : {}),
+          ...(f.problems?.length ? { problems: f.problems } : {}),
+          linearStates: this.ops.stateNames(),
+          conditionFields: Object.fromEntries(Object.entries(GUARD_FIELDS).map(([k, d]) => [k, d.checks])),
+          actions: f.sets.map(view)
+        },
         null,
         1
       )
@@ -438,10 +517,30 @@ export class McpServer {
       return JSON.stringify(view(s), null, 1)
     }
 
-    // save_action_config
     if (f.error) throw new Error(`The actions file couldn't be read (${f.error}), so nothing was saved. Fix it on the Actions page first.`)
+
+    if (name === 'set_action_conditions') {
+      const s = find(str(a.name))
+      if (!s) throw new Error(`No action named "${str(a.name)}". Actions: ${f.sets.map((x) => x.name).join(', ')}.`)
+      if (s.global) throw new Error(`"${s.name}" is a global action: it has no ticket to check.`)
+      const bad = guardProblems(a.skipWhen)
+      if (bad.length) throw new Error(bad.join(' '))
+      const skipWhen = parseGuards(a.skipWhen)
+      const nextRevs = { ...revs, ...(str(a.rev) ? { [actionKey(s.name)]: str(a.rev) } : {}) }
+      const res = await this.ops.saveActions(
+        f.sets.map((x) => (x === s ? { ...x, skipWhen: skipWhen.length ? skipWhen : undefined } : x)),
+        nextRevs
+      )
+      if ('error' in res && res.error && !('sets' in res)) throw new Error(res.error)
+      const saved = (res as StepsFile).sets.find((x) => x.name === s.name)
+      return JSON.stringify({ saved: `"${s.name}" conditions`, skipWhen: saved?.skipWhen ?? [], reads: (saved?.skipWhen ?? []).map(describeGuard), rev: (res as StepsFile).revs?.[actionKey(s.name)] ?? null }, null, 1)
+    }
+
+    // save_action_config
     const action = a.action as StepSet | undefined
     if (!action || typeof action !== 'object' || !str(action.name) || !Array.isArray(action.steps)) throw new Error('Send the whole action, with at least a name and its steps.')
+    const badGuards = guardProblems(action.skipWhen)
+    if (badGuards.length) throw new Error(badGuards.join(' '))
     const newName = str(action.name)
     const from = str(a.renameFrom)
     const existing = from ? find(from) : find(newName)

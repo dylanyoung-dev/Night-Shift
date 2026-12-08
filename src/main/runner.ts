@@ -7,14 +7,16 @@ import { homedir, hostname } from 'os'
 import { CLAUDE_RUN_FLAGS, DEFAULT_WORKTREE_PATH, FINISH_RUN_EXIT_CODE, globalRunKey, isActiveRun, resumableStep, setLabel } from '../shared/types'
 import type { LinearIssue, Run, RunStep, RunUsage, StepDef, StepSet, WorktreeMode } from '../shared/types'
 import { ClaudeStreamFormatter, needsYou, parseClaudeCommand } from './claudeStream'
-import { planAfterRun, type FailurePlan } from './failure'
+import { planAfterRun, planOutcome, type FailurePlan, type PrAtEnd } from './failure'
 import { noteStreamOutput } from './limits'
 import { prepareBaseCheckout } from './git'
 
 const TAIL_CHARS = 20000
 const AUTO_RERUN_HOURS = 12
 const RECOVER_SESSIONS = 60 // recent runs checked on start for a Claude session to continue
-const HISTORY_MAX = 200 // runs kept in runs.json
+const HISTORY_MAX = 200 // runs kept in runs.json when no history limit is given (tests)
+const DAY_MS = 86_400_000
+const TAIL_RUNS = 200 // newest runs whose log tail is saved in runs.json
 
 // A script step can hand context to later Claude steps in the same run by writing this file in
 // $RUN_DIR; it's added to the end of each later Claude step's prompt, up to RUN_CONTEXT_MAX bytes.
@@ -51,6 +53,8 @@ export interface RunnerDeps {
   getWorktreePath(): string
   getMaxConcurrent(): number
   keepRunFiles(): boolean // false: delete the files of runs that drop out of the history
+  // Runs kept in the history: those started in the last `days`, at most `max`. Missing: the last 200.
+  historyLimit?(): { days: number; max: number }
   moveIssue(issueId: string, stateName: string): Promise<void>
   onRuns(runs: Run[]): void
   onOutput(runId: string, chunk: string): void
@@ -61,6 +65,13 @@ export interface RunnerDeps {
   onTicketsChanged?(run: Run, ticket?: string | null): void
   getSet(name: string): StepSet | undefined // the action a run came from, by name (for continuing a run)
   cleanupWorktrees(run: Run, log: (text: string) => void): Promise<boolean> // the built-in "Clean up worktrees" step
+  prAtEnd?(run: Run): Promise<PrAtEnd> // the run's pull request when it passed, for outcomes
+}
+
+// Exit codes that mean the command never ran: Night Shift couldn't start it (-1), or the shell
+// couldn't find it (127 in sh, 9009 in cmd).
+export function couldNotRun(code: number): boolean {
+  return code === -1 || code === 127 || code === 9009
 }
 
 interface Active {
@@ -74,7 +85,11 @@ interface Active {
   // slot up while it waited). Called when one frees up.
   resume?: () => void
   pending?: { msgs: string[]; finish: boolean } // your replies (and finish) held until then
+  notFound?: boolean // the last command's shell said it couldn't find the command
 }
+
+// What cmd, PowerShell and sh print when the command doesn't exist (cmd then exits 1, not 9009).
+const NOT_FOUND = /is not recognized as (an internal or external command|the name of a cmdlet)|command not found|: not found/i
 
 // One message into a Claude session (stream-json input).
 function userMessage(text: string): string {
@@ -90,6 +105,7 @@ export class Runner {
   constructor(private deps: RunnerDeps) {
     mkdirSync(join(this.dir, 'logs'), { recursive: true })
     this.runs = this.loadHistory()
+    if (this.trimHistory()) this.saveHistory()
     this.pruneRunFiles()
   }
 
@@ -99,8 +115,27 @@ export class Runner {
   }
 
   // The "Keep run files" setting changed: with it off, clear out what's no longer in the history.
+  // Keep run files or the history's length changed.
   runFilesSettingChanged(): void {
+    this.trimHistory()
     this.pruneRunFiles()
+    this.saveHistory()
+    this.deps.onRuns(this.runs)
+  }
+
+  // Whether a run stays in the history; a run still going always does.
+  private keeper(): (r: Run, i: number) => boolean {
+    const { days, max } = this.deps.historyLimit?.() ?? { days: Infinity, max: HISTORY_MAX }
+    const since = Date.now() - days * DAY_MS
+    return (r, i) => this.active.has(r.id) || isActiveRun(r.status) || (i < max && (r.createdAt ?? 0) >= since)
+  }
+
+  // Drops runs past the history limit from the list (their files go only with Keep run files off).
+  private trimHistory(): boolean {
+    const keep = this.keeper()
+    if (this.runs.every(keep)) return false
+    this.runs = this.runs.filter(keep)
+    return true
   }
 
   list(): Run[] {
@@ -459,74 +494,43 @@ export class Runner {
       this.log(run, agentWorktree ? 'Worktree: the agent sets it up\n' : `Worktree: ${run.worktree}\n`)
     }
 
-    for (let i = 0; i < def.steps.length && run.status === 'running'; i++) {
-      const step = def.steps[i]
-      const rs = run.steps[i + offset]
-      run.currentStep = i + offset
+    const wt = { ready: worktreeReady, agent: agentWorktree }
+    let ri = offset // the next run step
+    for (const step of def.steps) {
+      if (run.status !== 'running') break
+      const rs = run.steps[ri]
+      run.currentStep = ri++
+      const res = await this.runOne(a, step, rs, wt)
+      if (res === 'skipped') continue
+      if (!this.settle(a, step, rs, res)) break
+      if (step.type !== 'decision' || rs.verdict === undefined) continue
 
-      const skip = this.skipReason(step, run)
-      if (skip) {
-        rs.status = 'skipped'
-        this.log(run, `\n▸ ${step.name}: skipped (${skip})\n`)
-        this.changed()
-        continue
-      }
-
-      rs.status = 'running'
-      rs.startedAt = Date.now()
+      // The branch it took: its steps go into the run right after the decision.
+      const side = rs.verdict ? 'true' : 'false'
+      const branch = rs.verdict ? step.ifTrue : step.ifFalse
+      const steps = branch?.steps ?? []
+      run.steps.splice(ri, 0, ...steps.map((b) => ({ name: b.name, type: b.type, status: 'pending' as const, branch: side as 'true' | 'false' })))
       this.changed()
-
-      let ok = false
-      let finish = false // the script asked to end the run here, as done
-      try {
-        if (step.type === 'linear' && run.global) {
-          this.log(run, `\n▸ ${step.name}: a global action has no ticket to move\n`)
-        } else if (step.type === 'cleanup') {
-          this.log(run, `\n▸ ${step.name}: remove worktrees of tickets that are done or canceled\n`)
-          ok = await this.deps.cleanupWorktrees(run, (text) => this.log(run, text))
-        } else if (step.type === 'linear') {
-          this.log(run, `\n▸ ${step.name}: move ${run.identifier} to "${step.moveTo}"\n`)
-          await this.deps.moveIssue(run.issueId, step.moveTo ?? '')
-          ok = true
-        } else {
-          const cmd = this.expand(step.run ?? '', run)
-          rs.command = cmd
-          const cwd = this.cwdFor(step, run, worktreeReady)
-          if (step.type === 'claude') rs.cwd = cwd
-          this.log(run, `\n▸ ${step.name}\n$ ${cmd}\n  (in ${cwd})\n`)
-          const code = await this.shell(a, cmd, cwd, step.type === 'claude')
-          ok = code === 0
-          if (step.type === 'script' && code === FINISH_RUN_EXIT_CODE) finish = true
+      let goOn = true
+      for (const b of steps) {
+        const brs = run.steps[ri]
+        run.currentStep = ri++
+        const r = await this.runOne(a, b, brs, wt)
+        if (r === 'skipped') continue
+        if (!this.settle(a, b, brs, r)) {
+          goOn = false
+          break
         }
-      } catch (err) {
-        this.log(run, `Error: ${(err as Error).message}\n`)
       }
-
-      if (!worktreeReady && !agentWorktree && existsSync(run.worktree)) worktreeReady = true
-      rs.endedAt = Date.now()
-
-      if (a.stopRequested) {
-        rs.status = 'failed'
-        run.steps.slice(i + offset + 1).forEach((s) => (s.status = 'skipped'))
-        run.status = 'stopped'
-        this.log(run, '\nStopped by you.\n')
+      if (!goOn) break
+      if (branch?.then === 'end') {
+        const endAs = branch.endAs ?? 'failed'
+        const rest = run.steps.slice(ri)
+        rest.forEach((x) => (x.status = 'skipped'))
+        run.status = endAs === 'done' ? 'done' : 'failed'
+        this.log(run, `\n▸ ${step.name}: the ${side} branch ends the run as ${endAs}${rest.length ? `; skipped ${rest.map((x) => x.name).join(', ')}` : ''}.\n`)
         break
       }
-      if (finish) {
-        rs.status = 'done'
-        const rest = run.steps.slice(i + offset + 1)
-        rest.forEach((s) => (s.status = 'skipped'))
-        this.log(run, `\n▸ ${step.name} finished the run (exit ${FINISH_RUN_EXIT_CODE})${rest.length ? `: skipped ${rest.map((s) => s.name).join(', ')}` : ''}.\n`)
-        break
-      }
-      rs.status = ok ? 'done' : 'failed'
-      if (!ok && step.onFail !== 'continue') {
-        run.steps.slice(i + offset + 1).forEach((s) => (s.status = 'skipped'))
-        run.status = 'failed'
-        this.log(run, `\nStep failed: ${step.name}. Run stopped.\n`)
-        break
-      }
-      this.changed()
     }
 
     if (run.status === 'running') run.status = 'done'
@@ -535,18 +539,134 @@ export class Runner {
     await this.applyAfterRun(run, def)
   }
 
-  // Failed: label the ticket, comment and send it back, as the set's onFailure says. Done: clear the label.
+  // Runs one step. A decision's verdict is left on its run step.
+  private async runOne(a: Active, step: StepDef, rs: RunStep, wt: { ready: boolean; agent: boolean }): Promise<'skipped' | { ok: boolean; finish: boolean }> {
+    const { run } = a
+    const skip = this.skipReason(step, run)
+    if (skip) {
+      rs.status = 'skipped'
+      this.log(run, `\n▸ ${step.name}: skipped (${skip})\n`)
+      this.changed()
+      return 'skipped'
+    }
+    rs.status = 'running'
+    rs.startedAt = Date.now()
+    this.changed()
+
+    let ok = false
+    let finish = false // the script asked to end the run here, as done
+    try {
+      if (step.type === 'linear' && run.global) {
+        this.log(run, `\n▸ ${step.name}: a global action has no ticket to move\n`)
+      } else if (step.type === 'cleanup') {
+        this.log(run, `\n▸ ${step.name}: remove worktrees of tickets that are done or canceled\n`)
+        ok = await this.deps.cleanupWorktrees(run, (text) => this.log(run, text))
+      } else if (step.type === 'linear') {
+        this.log(run, `\n▸ ${step.name}: move ${run.identifier} to "${step.moveTo}"\n`)
+        await this.deps.moveIssue(run.issueId, step.moveTo ?? '')
+        ok = true
+      } else {
+        const cmd = this.expand(step.run ?? '', run)
+        rs.command = cmd
+        const cwd = this.cwdFor(step, run, wt.ready)
+        if (step.type === 'claude') rs.cwd = cwd
+        this.log(run, `\n▸ ${step.name}${step.type === 'decision' ? ' (decision)' : ''}\n$ ${cmd}\n  (in ${cwd})\n`)
+        const code = await this.shell(a, cmd, cwd, step.type === 'claude')
+        ok = code === 0
+        if (step.type === 'script' && code === FINISH_RUN_EXIT_CODE) finish = true
+        if (step.type === 'decision' && !a.stopRequested) {
+          const broken = couldNotRun(code) || (code !== 0 && Boolean(a.notFound))
+          if (broken && step.onError === 'fail') {
+            this.log(run, `\n▸ ${step.name}: the command couldn't run (exit ${code}).\n`)
+            ok = false
+          } else {
+            rs.verdict = code === 0
+            const branch = rs.verdict ? step.ifTrue : step.ifFalse
+            const n = branch?.steps.length ?? 0
+            const then = branch?.then === 'end' ? `end the run as ${branch.endAs ?? 'failed'}` : 'continue'
+            this.log(run, `\n▸ ${step.name}: ${rs.verdict} (exit ${code}${broken ? ", the command couldn't run" : ''}) → ${n ? `${n} step${n === 1 ? '' : 's'}, then ` : ''}${then}\n`)
+            ok = true
+          }
+        }
+      }
+    } catch (err) {
+      this.log(run, `Error: ${(err as Error).message}\n`)
+    }
+    if (!wt.ready && !wt.agent && existsSync(run.worktree)) wt.ready = true
+    rs.endedAt = Date.now()
+    return { ok, finish }
+  }
+
+  // After a step: true to go on with the next one. Marks the rest skipped when the run ends here.
+  private settle(a: Active, step: StepDef, rs: RunStep, res: { ok: boolean; finish: boolean }): boolean {
+    const { run } = a
+    const skipRest = (): RunStep[] => {
+      const rest = run.steps.slice(run.steps.indexOf(rs) + 1)
+      rest.forEach((x) => (x.status = 'skipped'))
+      return rest
+    }
+    if (a.stopRequested) {
+      rs.status = 'failed'
+      skipRest()
+      run.status = 'stopped'
+      this.log(run, '\nStopped by you.\n')
+      return false
+    }
+    if (res.finish) {
+      rs.status = 'done'
+      const rest = skipRest()
+      this.log(run, `\n▸ ${step.name} finished the run (exit ${FINISH_RUN_EXIT_CODE})${rest.length ? `: skipped ${rest.map((x) => x.name).join(', ')}` : ''}.\n`)
+      return false
+    }
+    rs.status = res.ok ? 'done' : 'failed'
+    if (!res.ok && (step.type === 'decision' || step.onFail !== 'continue')) {
+      skipRest()
+      run.status = 'failed'
+      this.log(run, `\nStep failed: ${step.name}. Run stopped.\n`)
+      return false
+    }
+    this.changed()
+    return true
+  }
+
+  // Failed: label the ticket, comment and send it back, as the set's onFailure says. Done: clear the
+  // label, then apply the first outcome that matches.
   private async applyAfterRun(run: Run, def: StepSet): Promise<void> {
     if (run.global) return // no ticket to label or move
-    const plan = planAfterRun(run, def, this.runs)
-    if (!plan) return
-    try {
-      const done = await this.deps.applyFailurePlan(run.issueId, plan)
-      if (plan.note) this.log(run, `${plan.note}\n`)
-      else if (done.removedLabel) this.log(run, `Removed "${plan.removeLabel}" from ${run.identifier} in Linear.\n`)
-    } catch (err) {
-      this.log(run, `Could not update ${run.identifier} in Linear after the run: ${(err as Error).message}\n`)
+    const plans: FailurePlan[] = []
+    const failure = planAfterRun(run, def, this.runs)
+    if (failure) plans.push(failure)
+    if (run.status === 'done' && def.outcomes?.length) {
+      let pr: PrAtEnd = null
+      if (def.outcomes.some((o) => (o.pr ?? 'any') !== 'any')) {
+        try {
+          pr = (await this.deps.prAtEnd?.(run)) ?? null
+        } catch (err) {
+          this.log(run, `Couldn't check the pull request: ${(err as Error).message}\n`)
+        }
+      }
+      const out = planOutcome(run, def, pr)
+      if (out) plans.push(out)
     }
+    for (const plan of plans) {
+      if (plan.outcome) run.outcome = plan.outcome
+      if (plan.warning) {
+        run.warning = plan.warning
+        this.log(run, `⚠ ${plan.warning}\n`)
+      }
+      if (!plan.addLabel && !plan.removeLabel && !plan.moveTo && !plan.comment) {
+        if (plan.note) this.log(run, `${plan.note}\n`)
+        continue
+      }
+      try {
+        const done = await this.deps.applyFailurePlan(run.issueId, plan)
+        if (plan.note) this.log(run, `${plan.note}\n`)
+        else if (done.removedLabel) this.log(run, `Removed "${plan.removeLabel}" from ${run.identifier} in Linear.\n`)
+      } catch (err) {
+        this.log(run, `Could not update ${run.identifier} in Linear after the run: ${(err as Error).message}\n`)
+      }
+    }
+    if (run.warning || run.outcome) this.changed()
   }
 
   // In agent mode Night Shift has no worktree, so steps that need one are left out.
@@ -674,14 +794,16 @@ export class Runner {
         // Act on turn ends only after their summary is in the log, so "Needs you" reads last.
         for (const ev of fmt.drainResults()) onResult(ev)
       })
+      a.notFound = false
       child.stderr?.on('data', (d: Buffer) => {
         const text = d.toString()
+        if (NOT_FOUND.test(text)) a.notFound = true
         watchCutOff(text)
         this.log(a.run, text)
       })
       child.on('error', (err) => {
         this.log(a.run, `Could not start: ${err.message}\n`)
-        resolve(1)
+        resolve(-1)
       })
       child.on('close', (code) => {
         const rest = fmt?.flush()
@@ -733,7 +855,7 @@ export class Runner {
   }
 
   private changed(): void {
-    if (this.runs.length > HISTORY_MAX && !this.deps.keepRunFiles()) this.pruneRunFiles()
+    if (this.trimHistory()) this.pruneRunFiles()
     this.saveHistory()
     this.deps.onRuns(this.runs)
   }
@@ -742,12 +864,8 @@ export class Runner {
   // file and run folder not belonging to a run still in the history is deleted.
   private pruneRunFiles(): void {
     if (this.deps.keepRunFiles()) return
-    const kept = new Set<string>()
-    this.runs = this.runs.filter((r, i) => {
-      const keep = i < HISTORY_MAX || this.active.has(r.id) || isActiveRun(r.status)
-      if (keep) kept.add(r.id)
-      return keep
-    })
+    this.trimHistory()
+    const kept = new Set(this.runs.map((r) => r.id))
     const ownerOf = (file: string): string => file.replace(/\.events\.jsonl$|\.log$/, '')
     const remove = (path: string): void => {
       try {
@@ -789,7 +907,10 @@ export class Runner {
   }
 
   private saveHistory(): void {
-    const keep = this.runs.slice(0, HISTORY_MAX).map((r) => ({ ...r, logTail: r.logTail.slice(-4000) }))
+    const inHistory = this.keeper()
+    // The end of the log only for the newest runs: older ones keep their log file (with Keep run
+    // files on), and a long history stays small.
+    const keep = this.runs.filter(inHistory).map((r, i) => ({ ...r, logTail: i < TAIL_RUNS ? r.logTail.slice(-4000) : '' }))
     try {
       writeFileSync(join(this.dir, 'runs.json'), JSON.stringify(keep))
     } catch {

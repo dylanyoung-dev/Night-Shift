@@ -175,6 +175,15 @@ function blockedBy(n: IssueNode): Pick<LinearIssue, 'blocked' | 'blockedBy'> {
   return { blocked: all.some((b) => !b.done), blockedBy: all }
 }
 
+// Linear links a PR to every ticket its description names, so a sub-ticket's PR that says "part of
+// IGN-332" also shows on IGN-332. A PR whose title or branch names other tickets of the same team
+// but not this one is theirs, not this ticket's. One that names no ticket at all is kept.
+export function prIsOthers(identifier: string, title: string, branch: string): boolean {
+  const team = identifier.split('-')[0]
+  const named = `${title} ${branch}`.match(new RegExp(`\\b${team}-\\d+\\b`, 'gi'))?.map((x) => x.toUpperCase()) ?? []
+  return named.length > 0 && !named.includes(identifier.toUpperCase())
+}
+
 function pullRequests(n: IssueNode): LinearPullRequest[] {
   const seen = new Set<string>()
   const out: LinearPullRequest[] = []
@@ -183,6 +192,8 @@ function pullRequests(n: IssueNode): LinearPullRequest[] {
     if (!m || seen.has(a.url)) continue
     seen.add(a.url)
     const meta = a.metadata ?? {}
+    const branch = String(meta.branch ?? meta.branchName ?? meta.headRefName ?? '')
+    if (prIsOthers(n.identifier, a.title ?? '', branch)) continue
     const raw = String(meta.status ?? meta.state ?? '').toLowerCase()
     const status: LinearPullRequest['status'] =
       meta.draft === true || raw === 'draft'

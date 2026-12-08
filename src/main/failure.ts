@@ -1,6 +1,6 @@
 // What Night Shift does to a ticket in Linear when a run ends: on failure, label it, comment and
 // send it back (so an automation on that state gives it another run); on success, clear the label.
-import { DEFAULT_FAILURE_LABEL, DEFAULT_FAILURE_RETRIES, type Run, type StepSet } from '../shared/types'
+import { DEFAULT_FAILURE_LABEL, DEFAULT_FAILURE_RETRIES, OUTCOME_PR, type Outcome, type Run, type StepSet } from '../shared/types'
 
 export interface FailurePlan {
   addLabel?: string
@@ -8,6 +8,44 @@ export interface FailurePlan {
   moveTo?: string // undefined: leave the ticket where it is
   comment?: string // markdown
   note: string // one line for the run log
+  warning?: string // shown on the run (an outcome's "warn")
+  outcome?: string // the outcome that matched
+}
+
+// The run's pull request when it ended: ready (open, not a draft), draft, none, or null when
+// Night Shift couldn't tell (no GitHub token, GitHub unreachable).
+export type PrAtEnd = 'ready' | 'draft' | 'none' | null
+
+export function outcomeMatches(o: Outcome, pr: PrAtEnd): boolean {
+  const want = o.pr ?? 'any'
+  if (want === 'any') return true
+  if (pr === null) return false
+  return want === 'none-or-draft' ? pr !== 'ready' : want === pr
+}
+
+// A passed run: the first outcome that matches, as a plan for the ticket. null when none match.
+export function planOutcome(run: Run, def: StepSet, pr: PrAtEnd): FailurePlan | null {
+  const list = def.outcomes ?? []
+  const o = list.find((x) => outcomeMatches(x, pr))
+  if (!o) {
+    if (!list.length) return null
+    const why = pr === null && list.some((x) => (x.pr ?? 'any') !== 'any') ? " (Night Shift couldn't check the pull request)" : ''
+    return { note: `No outcome matched${why}.` }
+  }
+  const did: string[] = []
+  if (o.moveTo) did.push(`moved ${run.identifier} to ${o.moveTo}`)
+  if (o.addLabel) did.push(`labelled it "${o.addLabel}"`)
+  if (o.comment) did.push('commented')
+  if (o.warn) did.push('warned on the run')
+  const prText = pr === null ? '' : pr === 'none' ? ' No open PR.' : pr === 'draft' ? ' Draft PR.' : ' PR ready.'
+  return {
+    ...(o.moveTo ? { moveTo: o.moveTo } : {}),
+    ...(o.addLabel ? { addLabel: o.addLabel } : {}),
+    ...(o.comment ? { comment: o.comment } : {}),
+    ...(o.warn ? { warning: `${o.name}: ${OUTCOME_PR[o.pr ?? 'any']}` } : {}),
+    outcome: o.name,
+    note: `Outcome "${o.name}"${did.length ? `: ${did.join(', ')}` : ''}.${prText}`
+  }
 }
 
 const COMMENT_LOG_LINES = 25

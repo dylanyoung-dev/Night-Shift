@@ -80,3 +80,17 @@ export async function prepareBaseCheckout(repoPath: string, base: string, dir: s
   lines.push(`Checked out ${ref} in ${dir}${head ? ` (${head})` : ''}`)
   return lines.join('\n')
 }
+
+// owner/name of the repo's origin on GitHub, or null when origin isn't a GitHub remote.
+export function parseGithubRemote(url: string): { owner: string; name: string } | null {
+  const m = /github\.com[:/]([A-Za-z0-9_.-]+)\/([A-Za-z0-9_.-]+?)(?:\.git)?\/?$/.exec(url.trim())
+  return m ? { owner: m[1], name: m[2] } : null
+}
+
+export async function githubRepoOf(repoPath: string): Promise<{ owner: string; name: string } | null> {
+  try {
+    return parseGithubRemote(await git(repoPath, ['remote', 'get-url', 'origin']))
+  } catch {
+    return null
+  }
+}

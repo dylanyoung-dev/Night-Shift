@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import ConflictBanner from './ConflictBanner'
 import SaveStatus from './SaveStatus'
 import RestartButton from './RestartButton'
-import { DEFAULT_HOST_PORT, DEFAULT_WORKTREE_PATH, type HostSettings, type HostStatus, type ImportGroupKey, type RemoteStatus, type ImportPreview, type RepoBranches, type Settings, type UpdateState } from '../../../shared/types'
+import { DEFAULT_HOST_PORT, DEFAULT_KEEP_RUNS_DAYS, DEFAULT_WORKTREE_PATH, MAX_KEEP_RUNS_DAYS, MIN_KEEP_RUNS_DAYS, type HostSettings, type HostStatus, type ImportGroupKey, type RemoteStatus, type ImportPreview, type RepoBranches, type Settings, type UpdateState } from '../../../shared/types'
 
 // Mirrors resolveWorktreePath in the main process, for the example under the field.
 function previewPath(template: string, repo: string): string {
@@ -665,6 +665,10 @@ export default function SettingsView({ settings, onSaved }: Props): JSX.Element 
                 Run files
                 <span className="mono">{settings.keepRunFiles !== false ? 'Kept' : 'Old ones deleted'}</span>
               </div>
+              <div className="field">
+                Run history
+                <span className="mono">{settings.keepRunsDays ?? DEFAULT_KEEP_RUNS_DAYS} days</span>
+              </div>
             </div>
           </section>
         )}
@@ -826,13 +830,27 @@ export default function SettingsView({ settings, onSaved }: Props): JSX.Element 
                 onChange={(e) => set('maxConcurrent', Number(e.target.value) || 1)}
               />
             </label>
+            <label className="field">
+              Keep runs for (days)
+              <input
+                className="input"
+                type="number"
+                min={MIN_KEEP_RUNS_DAYS}
+                max={MAX_KEEP_RUNS_DAYS}
+                value={form.keepRunsDays ?? DEFAULT_KEEP_RUNS_DAYS}
+                onChange={(e) => set('keepRunsDays', Number(e.target.value) || DEFAULT_KEEP_RUNS_DAYS)}
+              />
+              <span className="note">
+                Runs stay in the history, Usage and the Cost tab this long ({MIN_KEEP_RUNS_DAYS} to {MAX_KEEP_RUNS_DAYS}). Claude Code's own session logs, which the Cost tab reads, are kept at least as long: Night Shift raises cleanupPeriodDays in your Claude settings when it's lower.
+              </span>
+            </label>
             <label className="field wide check-field">
               <span className="inputrow">
                 <input type="checkbox" checked={form.keepRunFiles !== false} onChange={(e) => set('keepRunFiles', e.target.checked)} />
                 Keep run files
               </span>
               <span className="note">
-                Each run's log and its folder ($RUN_DIR, with files steps left there). Kept, they stay for analysis. Turned off, files of runs older than the last 200 are deleted.
+                Each run's log and its folder ($RUN_DIR, with files steps left there). Kept, they stay for analysis. Turned off, a run's files are deleted when it leaves the history.
               </span>
             </label>
           </div>

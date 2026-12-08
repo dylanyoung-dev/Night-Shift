@@ -1,9 +1,10 @@
 import { app } from 'electron'
 import { ACTION_ICONS, DEFAULT_ACTION_ICON } from '../shared/actionIcons'
+import { guardToYaml, parseGuards } from '../shared/runGuards'
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from 'fs'
 import { dirname, join } from 'path'
 import YAML from 'yaml'
-import { DEFAULT_CLAUDE_COMMAND, setLabel, type OnFailure, type StepDef, type StepSet, type StepsFile, type WorktreeConfig } from '../shared/types'
+import { BRANCH_STEP_TYPES, DEFAULT_CLAUDE_COMMAND, OUTCOME_PR, setLabel, type DecisionBranch, type OnFailure, type Outcome, type OutcomePr, type StepDef, type StepSet, type StepsFile, type WorktreeConfig } from '../shared/types'
 
 // Actions are Night Shift's own settings, so they live with the app's data (next to settings.json),
 // never in the repo the agents work in, where a checkout, clean or reset could remove them.
@@ -40,10 +41,13 @@ export const DEFAULT_SETS: StepSet[] = [
 
 type Raw = Record<string, unknown>
 
-function normalizeStep(raw: Raw, i: number): StepDef {
-  const type: StepDef['type'] =
-    raw.type === 'claude' || raw.type === 'linear' || raw.type === 'script' || raw.type === 'cleanup' ? raw.type : raw.moveTo ? 'linear' : 'script'
-  return {
+const STEP_TYPES = ['script', 'claude', 'linear', 'cleanup', 'decision'] as const
+
+function normalizeStep(raw: Raw, i: number, inBranch = false): StepDef {
+  const known = (STEP_TYPES as readonly unknown[]).includes(raw.type) ? (raw.type as StepDef['type']) : raw.moveTo ? 'linear' : 'script'
+  // A branch holds plain steps only: a nested decision or a cleanup becomes a script.
+  const type: StepDef['type'] = inBranch && !(BRANCH_STEP_TYPES as readonly string[]).includes(known) ? 'script' : known
+  const out: StepDef = {
     name: String(raw.name || (type === 'cleanup' ? 'Clean up worktrees' : `Step ${i + 1}`)),
     type,
     run: raw.run !== undefined && raw.run !== null ? String(raw.run) : undefined,
@@ -52,6 +56,42 @@ function normalizeStep(raw: Raw, i: number): StepDef {
     onFail: raw.onFail === 'continue' ? 'continue' : 'stop',
     only: raw.only === 'nightshift' || raw.only === 'agent' ? raw.only : undefined
   }
+  if (type === 'decision') {
+    out.ifTrue = normalizeBranch(raw.ifTrue)
+    out.ifFalse = normalizeBranch(raw.ifFalse)
+    if (raw.onError === 'fail') out.onError = 'fail'
+  }
+  return out
+}
+
+function normalizeBranch(raw: unknown): DecisionBranch {
+  const r = raw && typeof raw === 'object' ? (raw as Raw) : {}
+  const out: DecisionBranch = { steps: (Array.isArray(r.steps) ? (r.steps as Raw[]) : []).map((st, i) => normalizeStep(st ?? {}, i, true)) }
+  if (r.then === 'end') {
+    out.then = 'end'
+    out.endAs = r.endAs === 'done' ? 'done' : 'failed'
+  }
+  return out
+}
+
+function normalizeOutcomes(raw: unknown): Outcome[] {
+  if (!Array.isArray(raw)) return []
+  return (raw as Raw[])
+    .filter((r) => r && typeof r === 'object')
+    .map((r, i) => {
+      const text = (v: unknown): string | undefined => (typeof v === 'string' && v.trim() ? v.trim() : undefined)
+      const pr = typeof r.pr === 'string' && r.pr in OUTCOME_PR && r.pr !== 'any' ? (r.pr as OutcomePr) : undefined
+      const o: Outcome = { name: text(r.name) ?? `Outcome ${i + 1}` }
+      if (pr) o.pr = pr
+      const moveTo = text(r.moveTo)
+      const addLabel = text(r.addLabel)
+      const comment = text(r.comment)
+      if (moveTo) o.moveTo = moveTo
+      if (addLabel) o.addLabel = addLabel
+      if (comment) o.comment = comment
+      if (r.warn === true) o.warn = true
+      return o
+    })
 }
 
 function normalizeWorktree(raw: unknown): WorktreeConfig | undefined {
@@ -80,6 +120,8 @@ function normalizeSet(raw: Raw, fallbackName: string, states: string[]): StepSet
   const icon = typeof raw.icon === 'string' && ACTION_ICONS[raw.icon.trim()] && raw.icon.trim() !== DEFAULT_ACTION_ICON ? raw.icon.trim() : undefined
   const global = raw.global === true
   const onFailure = global ? undefined : normalizeOnFailure(raw.onFailure) // no ticket to send back
+  const skipWhen = global ? [] : parseGuards(raw.skipWhen)
+  const outcomes = global ? [] : normalizeOutcomes(raw.outcomes) // no ticket to act on
   return {
     name: String(raw.name ?? fallbackName).trim() || fallbackName,
     ...(label ? { label } : {}),
@@ -87,8 +129,10 @@ function normalizeSet(raw: Raw, fallbackName: string, states: string[]): StepSet
     ...(global ? { global: true } : {}),
     states: global ? [] : states,
     worktree: global ? undefined : normalizeWorktree(raw.worktree), // global: always its own checkout of the base branch
-    steps: (Array.isArray(raw.steps) ? (raw.steps as Raw[]) : []).map(normalizeStep),
-    ...(onFailure ? { onFailure } : {})
+    steps: (Array.isArray(raw.steps) ? (raw.steps as Raw[]) : []).map((st, i) => normalizeStep(st, i)),
+    ...(onFailure ? { onFailure } : {}),
+    ...(skipWhen.length ? { skipWhen } : {}),
+    ...(outcomes.length ? { outcomes } : {})
   }
 }
 
@@ -124,12 +168,21 @@ export function checkSets(sets: StepSet[]): string[] {
       if (other) problems.push(`"${other}" and "${set.name}" both show a "${setLabel(set)}" button on ${state}. Give one a different button label.`)
       else owner.set(key, set.name)
     }
-    set.steps.forEach((st, i) => {
-      const where = `"${set.name}" step ${i + 1}`
+    const check = (st: StepDef, where: string): void => {
       if (!st.name.trim()) problems.push(`${where} needs a name.`)
       if (st.type === 'linear' && set.global) problems.push(`${where} moves a ticket, but "${set.name}" is a global action with no ticket.`)
       else if (st.type === 'linear' && !st.moveTo?.trim()) problems.push(`${where} needs a Linear state to move to.`)
       if (st.type !== 'linear' && st.type !== 'cleanup' && !st.run?.trim()) problems.push(`${where} needs a command.`)
+    }
+    set.steps.forEach((st, i) => {
+      const where = `"${set.name}" step ${i + 1}`
+      check(st, where)
+      if (st.type !== 'decision') return
+      st.ifTrue?.steps.forEach((b, j) => check(b, `${where}, if true step ${j + 1}`))
+      st.ifFalse?.steps.forEach((b, j) => check(b, `${where}, if false step ${j + 1}`))
+    })
+    set.outcomes?.forEach((o, i) => {
+      if (!o.name.trim()) problems.push(`"${set.name}" outcome ${i + 1} needs a name.`)
     })
   }
   return problems
@@ -145,7 +198,7 @@ export function loadSteps(repoPath = ''): StepsFile {
     const problems = checkSets(sets)
     // Older files could start runs on their own; that moved to Automations and is ignored now.
     if (/^\s*trigger:\s*auto\b/m.test(text)) {
-      problems.push('An action is marked "trigger: auto". Actions no longer start runs on their own; set that up on the Automations page. Saving here removes it.')
+      problems.push('An action is marked "trigger: auto". Actions no longer start runs on their own; add an automation in its Trigger card on the Actions page. Saving here removes it.')
     }
     return { path, sets, ...(problems.length ? { problems } : {}) }
   } catch (err) {
@@ -181,7 +234,23 @@ function stepToYaml(st: StepDef): Raw {
   else if (st.type !== 'cleanup') out.run = st.run?.trim()
   if (st.cwd) out.cwd = st.cwd
   if (st.only) out.only = st.only
-  if (st.onFail === 'continue') out.onFail = 'continue'
+  if (st.onFail === 'continue' && st.type !== 'decision') out.onFail = 'continue'
+  if (st.type === 'decision') {
+    if (st.onError === 'fail') out.onError = 'fail'
+    const branch = (b: DecisionBranch | undefined): Raw | undefined => {
+      if (!b || (!b.steps.length && b.then !== 'end')) return undefined
+      const r: Raw = { steps: b.steps.map(stepToYaml) }
+      if (b.then === 'end') {
+        r.then = 'end'
+        r.endAs = b.endAs ?? 'failed'
+      }
+      return r
+    }
+    const t = branch(st.ifTrue)
+    const f = branch(st.ifFalse)
+    if (t) out.ifTrue = t
+    if (f) out.ifFalse = f
+  }
   return out
 }
 
@@ -191,7 +260,7 @@ const HEADER = `# Night Shift actions, kept with the app's own data (not in the 
 #
 # Variables: $TICKET (IGN-644) $ID (ign-644) $BRANCH $BASE $WORKTREE $REPO $WORKTREE_MODE $RUN_DIR
 #   (also set as environment variables NS_TICKET, NS_ID, ...)
-# Actions only say what runs. To start runs on their own, use the Automations page.
+# Actions say what runs. Automations, set up in an action's Trigger card, start runs on their own.
 # global: true  makes an action global: no states or ticket. It runs from a fresh checkout of
 #   $BASE (in $WORKTREE), started from the Run menu at the top of the board or an automation.
 # worktree (optional, per action): mode: nightshift | agent, path: "D:/worktrees/$ID"  (overrides Settings)
@@ -204,6 +273,19 @@ const HEADER = `# Night Shift actions, kept with the app's own data (not in the 
 # onFailure (optional, per action): when a run fails, label the ticket, comment, and send it back.
 #   moveTo: "Ready to Build"  label: "Agent failed"  comment: true|false  retries: 2
 #   After \`retries\` failures in a row the ticket is left where it is, still labelled.
+# skipWhen (optional, per action): don't start it on a ticket when any of these holds. Each is a Linear
+#   field, a check and, for is / is-not, a value:
+#   field: assignee | milestone | estimate | priority | label | parent  check: empty | set | is | is-not
+#   field: sub-tickets | blockers | pull-request                       check: empty | set | open
+#   field: spec                                                        check: empty | set
+#   e.g. skipWhen: [{ field: milestone, check: empty }, { field: blockers, check: open }, { field: label, check: is, value: Spike }]
+#   For a check that needs a command, make the first step a script that exits 78 to end the run there.
+# type: decision  runs its command; exit 0 takes ifTrue, anything else ifFalse. Each branch has its own steps
+#   (script, claude or linear), then: continue (go on to the next step) or then: end with endAs: done | failed.
+#   onError: fail  fails the run when the command can't run at all (default: take the false branch).
+#   e.g. { name: Tests pass?, type: decision, run: npm test, ifFalse: { steps: [...], then: end, endAs: failed } }
+# outcomes (optional, per action): after a run passes, the first that matches applies to the ticket.
+#   pr: any | ready | draft | none | none-or-draft   moveTo: "In Review"  addLabel: "..."  comment: "..."  warn: true
 `
 
 export function stringifySteps(sets: StepSet[]): string {
@@ -220,7 +302,11 @@ export function stringifySteps(sets: StepSet[]): string {
         if (set.worktree.path) wt.path = set.worktree.path
         out.worktree = wt
       }
+      const skip = set.global ? [] : parseGuards(set.skipWhen)
+      if (skip.length) out.skipWhen = skip.map(guardToYaml)
       out.steps = set.steps.map(stepToYaml)
+      const outcomes = set.global ? [] : normalizeOutcomes(set.outcomes)
+      if (outcomes.length) out.outcomes = outcomes
       const f = set.onFailure
       if (f && (f.moveTo || f.label || f.comment === false || f.retries !== undefined)) {
         const of: Raw = {}

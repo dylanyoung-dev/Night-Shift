@@ -46,7 +46,7 @@ export default function RunsView({
   runs,
   onOpen,
   title = 'Run history',
-  note = 'Last 200 runs on this machine',
+  note = 'Runs in the history on this machine',
   empty = 'No runs yet.',
   live = false,
   allRuns,

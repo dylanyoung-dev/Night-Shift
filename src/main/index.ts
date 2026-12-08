@@ -3,14 +3,16 @@ import { hostname } from 'os'
 import { basename, dirname, join } from 'path'
 import { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'fs'
 import type { BoardData, HostMachineSettings, ImportGroupKey, IssueUpdate, LinearIssue, LinearState, NightShiftProject, PrDraftComment, PrStatus, RemoteTarget, Run, SaveConflict, Settings, SettingsUpdate, SharedSettings, StepSet, StepsFile, TicketCost, TicketCostDetail, FactoryReport, RunUsage, UsageMarker } from '../shared/types'
-import { ASK_AGENT_ACTION, CLAUDE_RUN_FLAGS, globalRunKey, isActiveRun } from '../shared/types'
+import { ASK_AGENT_ACTION, CLAUDE_RUN_FLAGS, MAX_RUNS_KEPT, globalRunKey, isActiveRun } from '../shared/types'
+import { keepClaudeLogs as keepClaudeLogsIn } from './claudeRetention'
 import { projectForIssue, projectWhere, selectionKey } from '../shared/projects'
+import { guardReason } from '../shared/runGuards'
 import { getGithubToken, getLinearKey, getSettings, migrateLooseSecrets, updateSettings } from './settings'
 import { addComment, addLabelByName, fetchIssue, fetchIssues, fetchStates, fetchTeamMeta, moveIssue, removeLabelByName, updateIssue, fetchIssueDetail, fetchIssueRelations, fetchLinearImage, fetchIssueStates, editIssueText, currentDocument, sameText, editDocument, uploadToLinear, attachToIssue } from './linear'
 import { globalSet, loadSteps, parseSteps, saveSteps, setForState, setsForState, starterSteps, stepsFilePath, stringifySteps } from './steps'
 import { Runner, resolveWorktreePath } from './runner'
 import { cleanupWorktrees } from './worktreeCleanup'
-import { fetchPrStatuses, mergePr, cancelPrChecks, fetchPrFiles, submitPrReview } from './github'
+import { fetchPrStatuses, mergePr, cancelPrChecks, fetchPrFiles, submitPrReview, branchPr } from './github'
 import { getUsage, sessionCosts, sessionTotals, usageProgress } from './usage'
 import { ticketCostDetail } from './ticketCostDetail'
 import { cleanMarkers, factoryReport, needsUsage, usageFromDetail, weeksBetween } from '../shared/factoryReport'
@@ -22,7 +24,7 @@ import { log } from './log'
 import { HostServer, HOST_API_VERSION, type HostOps } from './hostServer'
 import { RemoteClient, hostRequest } from './remoteClient'
 import { actionRevs, conflictMessage, mergeActions, mergeSettings, noteEdits, settingsRevs } from './shared'
-import { listBranches } from './git'
+import { listBranches, githubRepoOf } from './git'
 import { combineGroups, exportSettings, readImportGroups } from './configFile'
 import { AutomationScheduler } from './automations'
 import appIcon from '../../resources/icon.png?asset'
@@ -168,6 +170,7 @@ const runner: Runner = new Runner({
   getWorktreePath: () => getSettings().worktreePath,
   getMaxConcurrent: () => Math.max(1, getSettings().maxConcurrent),
   keepRunFiles: () => getSettings().keepRunFiles !== false,
+  historyLimit: () => ({ days: getSettings().keepRunsDays, max: MAX_RUNS_KEPT }),
   moveIssue: async (issueId, stateName) => {
     const key = getLinearKey()
     if (!key) throw new Error('No Linear API key set')
@@ -184,6 +187,13 @@ const runner: Runner = new Runner({
   onOutput: (runId, chunk) => send('run-output', runId, chunk),
   onWaiting: (run) => notifyWaiting(run.id, run.identifier, run.waiting?.reason ?? 'Claude needs you'),
   getSet: (name) => loadSteps(getSettings().repoPath).sets.find((x) => x.name.toLowerCase() === name.toLowerCase()),
+  prAtEnd: async (run) => {
+    const token = getGithubToken()
+    if (!token) throw new Error('add a GitHub token in Settings › GitHub so outcomes can check it')
+    const repo = await githubRepoOf(run.repo || getSettings().repoPath)
+    if (!repo) throw new Error("the repo's origin isn't on GitHub")
+    return branchPr(token, repo, run.branch)
+  },
   cleanupWorktrees: (run, log): Promise<boolean> => {
     const key = getLinearKey()
     if (!key) throw new Error('No Linear API key set')
@@ -271,13 +281,13 @@ function tickAutomations(): void {
 }
 
 const SHARED_KEYS = ['linearTeamKey', 'baseBranch', 'worktreeMode', 'pollSeconds', 'projects', 'automations'] as const
-const HOST_MACHINE_KEYS = ['repoPath', 'worktreePath', 'maxConcurrent', 'keepRunFiles'] as const
+const HOST_MACHINE_KEYS = ['repoPath', 'worktreePath', 'maxConcurrent', 'keepRunFiles', 'keepRunsDays'] as const
 
 function sharedOf(s: Settings): SharedSettings {
   return { linearTeamKey: s.linearTeamKey, baseBranch: s.baseBranch, worktreeMode: s.worktreeMode, pollSeconds: s.pollSeconds, projects: s.projects, automations: s.automations }
 }
 function hostMachineOf(s: Settings): HostMachineSettings {
-  return { repoPath: s.repoPath, worktreePath: s.worktreePath, maxConcurrent: s.maxConcurrent, keepRunFiles: s.keepRunFiles }
+  return { repoPath: s.repoPath, worktreePath: s.worktreePath, maxConcurrent: s.maxConcurrent, keepRunFiles: s.keepRunFiles, keepRunsDays: s.keepRunsDays }
 }
 // The name shown to others for edits made in this window.
 const thisMachine = (): string => host.view().name || getSettings().host.name || hostname()
@@ -352,6 +362,13 @@ function noRepo(where: { project: NightShiftProject | null }): string {
   return where.project ? `Set a repo folder for ${where.project.name} in Projects, or a default repo path in Settings.` : 'Set the repo path in Settings first.'
 }
 
+// Claude Code's session logs, kept at least as long as the run history (raised, never lowered).
+function keepClaudeLogs(days: number): void {
+  const r = keepClaudeLogsIn(days)
+  if ('error' in r) log.warn(`claude logs: ${r.error}`)
+  else if (r.changed) log.info(`claude logs: Claude Code now keeps session logs for ${days} days (cleanupPeriodDays)`)
+}
+
 async function startRunHere(issueId: string, setName?: string, prompt?: string): Promise<Run | { error: string }> {
   const s = getSettings()
   let issue: LinearIssue | undefined = board.issues.find((i) => i.id === issueId)
@@ -381,6 +398,8 @@ async function startRunHere(issueId: string, setName?: string, prompt?: string):
   if (!sets.length) return { error: `No action is set up for "${issue.stateName}".` }
   const set = setName ? sets.find((x) => x.name === setName) : sets.length === 1 ? sets[0] : undefined
   if (!set) return { error: setName ? `"${setName}" doesn't cover "${issue.stateName}" any more.` : `Pick which action to run: ${sets.map((x) => x.label || x.name).join(' or ')}.` }
+  const guarded = guardReason(set, issue)
+  if (guarded) return { error: guarded }
   return runner.start(issue, set, undefined, where)
 }
 
@@ -865,7 +884,8 @@ function registerIpc(): void {
     applyTheme()
     applyMcp()
     if (s.maxConcurrent !== before.maxConcurrent) runner.limitChanged()
-    if (s.keepRunFiles !== before.keepRunFiles) runner.runFilesSettingChanged()
+    if (s.keepRunFiles !== before.keepRunFiles || s.keepRunsDays !== before.keepRunsDays) runner.runFilesSettingChanged()
+    if (s.keepRunsDays !== before.keepRunsDays && s.mode !== 'remote') keepClaudeLogs(s.keepRunsDays)
     const modeChanged = s.mode !== before.mode || s.remote.host !== before.remote.host || s.remote.port !== before.remote.port
     if (modeChanged) {
       log.info(s.mode === 'remote' ? `remote mode: using ${s.remote.host}:${s.remote.port}` : 'remote mode off: this machine runs its own agents')
@@ -1312,6 +1332,7 @@ app.whenReady().then(async () => {
   if (process.platform === 'win32') app.setAppUserModelId('dev.dylanyoung.nightshift')
   loadLimits(join(app.getPath('userData'), 'runs', 'logs'))
   measureSoon(60_000)
+  if (getSettings().mode !== 'remote') keepClaudeLogs(getSettings().keepRunsDays)
   onLimitsChange((l) => send('limits', l))
   registerIpc()
   applyMcp()

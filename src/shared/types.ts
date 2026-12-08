@@ -1,3 +1,4 @@
+import type { RunGuard } from './runGuards'
 // Types shared by the main process, preload and renderer.
 
 // nightshift: Night Shift creates the worktree at worktreePath before the steps run.
@@ -5,6 +6,11 @@
 export type WorktreeMode = 'nightshift' | 'agent'
 
 export const DEFAULT_WORKTREE_PATH = '$REPO/.claude/worktrees/$ID'
+// How long runs stay in the history (and Claude Code's session logs at least as long).
+export const DEFAULT_KEEP_RUNS_DAYS = 90
+export const MIN_KEEP_RUNS_DAYS = 7
+export const MAX_KEEP_RUNS_DAYS = 365
+export const MAX_RUNS_KEPT = 10_000 // a ceiling on the history's length, whatever the days
 
 // Headless `claude -p` can't show permission prompts, so anything not pre-allowed is refused.
 // Auto mode approves safe actions without asking; the Linear connector is allowed outright.
@@ -138,7 +144,8 @@ export interface Settings {
   worktreePath: string // template; $REPO $ID $TICKET $BRANCH are filled in
   pollSeconds: number // how often to check Linear
   maxConcurrent: number // local runs at once, across all states
-  keepRunFiles: boolean // keep every run's log and folder; false deletes those of runs past the last 200
+  keepRunFiles: boolean // keep every run's log and folder; false deletes those of runs that leave the history
+  keepRunsDays: number // runs stay in the history this many days (7-365); Claude Code's session logs are kept at least as long
   hiddenStateTypes: string[] // Linear state types left off the board
   columnOrder: string[] // board columns by state name, as arranged by dragging; empty = Linear's order
   columns: Record<string, ColumnSettings> // per board column, by state name
@@ -160,7 +167,7 @@ export interface Settings {
 
 // The settings every machine shares (one copy, on the host), and the host machine's own.
 export type SharedSettings = Pick<Settings, 'linearTeamKey' | 'baseBranch' | 'worktreeMode' | 'pollSeconds' | 'projects' | 'automations'>
-export type HostMachineSettings = Pick<Settings, 'repoPath' | 'worktreePath' | 'maxConcurrent' | 'keepRunFiles'>
+export type HostMachineSettings = Pick<Settings, 'repoPath' | 'worktreePath' | 'maxConcurrent' | 'keepRunFiles' | 'keepRunsDays'>
 
 // How one board column looks. Unset fields keep Linear's look.
 export interface ColumnSettings {
@@ -346,7 +353,10 @@ export interface PrStatus {
 }
 
 // cleanup: removes the worktrees of tickets that are done or canceled in Linear (built in, no command)
-export type StepType = 'script' | 'claude' | 'linear' | 'cleanup'
+// decision: runs a command; exit 0 takes its true branch, anything else its false branch
+export type StepType = 'script' | 'claude' | 'linear' | 'cleanup' | 'decision'
+// Step types a decision's branch can hold (no nested decisions, no cleanup).
+export const BRANCH_STEP_TYPES = ['script', 'claude', 'linear'] as const
 // A script step that exits with this code ends the run as done: the remaining steps are skipped.
 // For a check step that decides nothing more is needed (e.g. whether Claude has anything to do).
 // Scripts also get it as $NS_FINISH_CODE.
@@ -361,6 +371,40 @@ export interface StepDef {
   cwd?: 'repo' | 'worktree' // default: worktree once it exists, else repo
   onFail?: OnFail
   only?: WorktreeMode // run this step only in that worktree mode
+  // decision steps
+  ifTrue?: DecisionBranch // exit code 0
+  ifFalse?: DecisionBranch // any other exit code
+  onError?: 'false' | 'fail' // the command couldn't run at all (not found): take the false branch (default) or fail the run
+}
+
+// One side of a decision: steps that run, then carry on with the step after the decision or end the run.
+export interface DecisionBranch {
+  steps: StepDef[]
+  then?: 'continue' | 'end' // default continue
+  endAs?: 'done' | 'failed' // with then: end (default failed)
+}
+
+// Every step of a set, branch steps included, in order.
+export function allSteps(steps: StepDef[]): StepDef[] {
+  return steps.flatMap((s) => (s.type === 'decision' ? [s, ...(s.ifTrue?.steps ?? []), ...(s.ifFalse?.steps ?? [])] : [s]))
+}
+
+// What a passed run does to its ticket. The first outcome whose pull request check matches wins.
+export type OutcomePr = 'any' | 'ready' | 'draft' | 'none' | 'none-or-draft'
+export const OUTCOME_PR: Record<OutcomePr, string> = {
+  any: 'Any pull request, or none',
+  ready: 'Open PR, not a draft',
+  draft: 'Draft PR',
+  none: 'No open PR',
+  'none-or-draft': 'No PR, or a draft'
+}
+export interface Outcome {
+  name: string
+  pr?: OutcomePr // default any
+  moveTo?: string // Linear state
+  addLabel?: string
+  comment?: string // posted on the ticket
+  warn?: boolean // mark the run with a warning
 }
 
 // One set of steps, used by every Linear state listed in `states`. A state can have several
@@ -374,6 +418,8 @@ export interface StepSet {
   worktree?: WorktreeConfig // overrides the Settings for runs of this set
   steps: StepDef[]
   onFailure?: OnFailure // what happens to the ticket in Linear when a run of this set fails
+  skipWhen?: RunGuard[] // don't start on a ticket when any of these is true (shared/runGuards.ts)
+  outcomes?: Outcome[] // after a passed run, the first that matches (not for global actions)
 }
 
 // When a run fails (not when you stop it): mark the ticket and send it back so it gets another run.
@@ -405,6 +451,7 @@ export interface StepChoice {
   name: string
   label: string
   icon?: string
+  skipWhen?: RunGuard[] // the action's "don't run when" conditions
 }
 
 // The text on a set's button.
@@ -430,6 +477,8 @@ export interface RunStep {
   command?: string
   sessionId?: string // Claude steps: the Claude Code session, so a finished run can be continued
   cwd?: string // where the step ran; a session can only be resumed from the same folder
+  verdict?: boolean // decision steps: the branch it took
+  branch?: 'true' | 'false' // a step of a decision's branch
 }
 
 // A finished run can be picked up again if one of its Claude steps has a session to resume.
@@ -463,6 +512,8 @@ export interface Run {
   logTail: string
   interactive?: boolean // the current Claude step accepts messages
   waiting?: { reason: string; since: number } | null // last part of the output, for the UI
+  warning?: string // set by a passed run's outcome ("Warn on the run")
+  outcome?: string // the outcome that matched a passed run
   usage?: RunUsage // what it cost, worked out from its Claude session logs once it finished (see factory.ts)
 }
 

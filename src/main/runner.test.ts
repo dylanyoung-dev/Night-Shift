@@ -56,7 +56,7 @@ afterEach(() => {
   rmSync(root, { recursive: true, force: true })
 })
 
-function makeRunner(keepRunFiles = true): InstanceType<typeof Runner> {
+function makeRunner(keepRunFiles = true, historyLimit?: { days: number; max: number }): InstanceType<typeof Runner> {
   return new Runner({
     getRepoPath: () => repo,
     getBaseBranch: () => 'main',
@@ -64,6 +64,7 @@ function makeRunner(keepRunFiles = true): InstanceType<typeof Runner> {
     getWorktreePath: () => '',
     getMaxConcurrent: () => 3,
     keepRunFiles: () => keepRunFiles,
+    ...(historyLimit ? { historyLimit: () => historyLimit } : {}),
     moveIssue: async () => undefined,
     onRuns: () => undefined,
     onOutput: () => undefined,
@@ -166,6 +167,91 @@ describe('unchanged behaviour', () => {
   })
 })
 
+describe('decision steps', () => {
+  const decision = (run: string, ifTrue: StepDef['ifTrue'], ifFalse: StepDef['ifFalse'], extra: Partial<StepDef> = {}): StepDef => ({ name: 'Tests pass?', type: 'decision', run, ifTrue, ifFalse, ...extra })
+
+  it('takes the true branch on exit 0, runs its steps, then carries on', async () => {
+    const run = await runSteps(makeRunner(), [
+      decision(node('process.exit(0)'), { steps: [script('Open PR', node('process.exit(0)'))] }, { steps: [script('Fix', node('process.exit(0)'))] }),
+      script('Cleanup', node('process.exit(0)'))
+    ])
+    expect(run.status).toBe('done')
+    expect(run.steps.map((s) => [s.name, s.status, s.branch])).toEqual([
+      ['Tests pass?', 'done', undefined],
+      ['Open PR', 'done', 'true'],
+      ['Cleanup', 'done', undefined]
+    ])
+    expect(run.steps[0].verdict).toBe(true)
+  })
+
+  it('takes the false branch on any other exit code and can end the run as failed', async () => {
+    const run = await runSteps(makeRunner(), [
+      decision(node('process.exit(1)'), { steps: [] }, { steps: [script('Fix', node('process.exit(0)'))], then: 'end', endAs: 'failed' }),
+      script('Cleanup', node('process.exit(0)'))
+    ])
+    expect(run.status).toBe('failed')
+    expect(run.steps.map((s) => [s.name, s.status])).toEqual([
+      ['Tests pass?', 'done'],
+      ['Fix', 'done'],
+      ['Cleanup', 'skipped']
+    ])
+    expect(run.steps[0].verdict).toBe(false)
+  })
+
+  it('ends the run as done from a branch, and a failing branch step stops the run', async () => {
+    const done = await runSteps(makeRunner(), [decision(node('process.exit(0)'), { steps: [], then: 'end', endAs: 'done' }, { steps: [] }), script('Never', node('process.exit(1)'))])
+    expect(done.status).toBe('done')
+    expect(done.steps[1].status).toBe('skipped')
+    const failed = await runSteps(makeRunner(), [decision(node('process.exit(0)'), { steps: [script('Broken', node('process.exit(2)'))] }, { steps: [] }), script('After', node('process.exit(0)'))])
+    expect(failed.status).toBe('failed')
+    expect(failed.steps.map((s) => s.status)).toEqual(['done', 'failed', 'skipped'])
+  })
+
+  it("fails the run when the command can't run and onError is fail", async () => {
+    const run = await runSteps(makeRunner(), [decision('ns-no-such-command-xyz', { steps: [] }, { steps: [script('Fix', node('process.exit(0)'))] }, { onError: 'fail' })])
+    expect(run.status).toBe('failed')
+    expect(run.steps[0].status).toBe('failed')
+  })
+})
+
+describe('outcomes', () => {
+  it('applies the first outcome that matches a passed run, and leaves a warning on the run', async () => {
+    const plans: unknown[] = []
+    const runner = new Runner({
+      ...({} as Record<string, never>),
+      getRepoPath: () => repo,
+      getBaseBranch: () => 'main',
+      getWorktreeMode: () => 'agent',
+      getWorktreePath: () => '',
+      getMaxConcurrent: () => 3,
+      keepRunFiles: () => true,
+      moveIssue: async () => undefined,
+      onRuns: () => undefined,
+      onOutput: () => undefined,
+      onWaiting: () => undefined,
+      applyFailurePlan: async (_id, plan) => {
+        plans.push(plan)
+        return { removedLabel: false }
+      },
+      getSet: () => undefined,
+      cleanupWorktrees: async () => true,
+      prAtEnd: async () => 'draft'
+    })
+    const run = runner.start(issue, {
+      name: 'Test',
+      states: [],
+      steps: [script('Ok', node('process.exit(0)'))],
+      outcomes: [
+        { name: 'PR ready', pr: 'ready', moveTo: 'In Review' },
+        { name: 'Passed, no PR', pr: 'none-or-draft', warn: true }
+      ]
+    })
+    await vi.waitFor(() => expect(run.outcome).toBe('Passed, no PR'), { timeout: 15_000, interval: 50 })
+    expect(run.warning).toContain('Passed, no PR')
+    expect(plans).toEqual([]) // a warning alone changes nothing in Linear
+  })
+})
+
 describe('run files', () => {
   // Writes runs.json with these runs, and a log, events file and folder for each id given.
   function seed(runIds: string[], withFiles: string[]): string {
@@ -215,6 +301,18 @@ describe('run files', () => {
     expect(runner.list()[0].id).toBe(run.id)
     expect(filesOf(dir, ids[199])).toEqual([false, false, false])
     expect(filesOf(dir, ids[0])).toEqual([true, true, true])
+  })
+
+  it('keeps runs by age when a history limit is set: older ones leave the list and runs.json', () => {
+    const dir = seed(['ign-1-new', 'ign-1-old'], ['ign-1-old'])
+    const runs = JSON.parse(readFileSync(join(dir, 'runs.json'), 'utf8'))
+    runs[0].createdAt = Date.now() - 10 * 86_400_000
+    runs[1].createdAt = Date.now() - 100 * 86_400_000
+    writeFileSync(join(dir, 'runs.json'), JSON.stringify(runs))
+    const runner = makeRunner(true, { days: 90, max: 5000 })
+    expect(runner.list().map((r) => r.id)).toEqual(['ign-1-new'])
+    expect(filesOf(dir, 'ign-1-old')).toEqual([true, true, true]) // Keep run files on: its files stay
+    expect(makeRunner(true, { days: 120, max: 5000 }).list()).toHaveLength(1) // already dropped from runs.json
   })
 
   it('with Keep run files on (the default), removes nothing', () => {

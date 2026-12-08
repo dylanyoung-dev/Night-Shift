@@ -2,7 +2,7 @@ import { app, safeStorage } from 'electron'
 import { readFileSync, writeFileSync, mkdirSync } from 'fs'
 import { join } from 'path'
 import { randomUUID } from 'crypto'
-import { DEFAULT_HOST_PORT, DEFAULT_WORKTREE_PATH, type Automation, type ColumnSettings, type HostSettings, type NightShiftProject, type Settings, type SettingsUpdate } from '../shared/types'
+import { DEFAULT_HOST_PORT, DEFAULT_KEEP_RUNS_DAYS, DEFAULT_WORKTREE_PATH, MAX_KEEP_RUNS_DAYS, MIN_KEEP_RUNS_DAYS, type Automation, type ColumnSettings, type HostSettings, type NightShiftProject, type Settings, type SettingsUpdate } from '../shared/types'
 import { ACTION_ICONS } from '../shared/actionIcons'
 
 interface Stored extends Omit<Settings, 'hasLinearKey' | 'hasGithubToken'> {
@@ -21,6 +21,7 @@ const defaults: Stored = {
   pollSeconds: 60,
   maxConcurrent: 3,
   keepRunFiles: true,
+  keepRunsDays: DEFAULT_KEEP_RUNS_DAYS,
   hiddenStateTypes: ['backlog', 'completed', 'canceled'],
   columnOrder: [],
   columns: {},
@@ -236,6 +237,7 @@ export function updateSettings(update: SettingsUpdate): Settings {
   s.boardRefreshMinutes = clamp(s.boardRefreshMinutes, 1, 120, 5)
   s.mcp = { enabled: s.mcp?.enabled !== false }
   s.keepRunFiles = s.keepRunFiles !== false
+  s.keepRunsDays = clamp(s.keepRunsDays, MIN_KEEP_RUNS_DAYS, MAX_KEEP_RUNS_DAYS, DEFAULT_KEEP_RUNS_DAYS)
   delete (s as Partial<Settings>).sharedRevs
   delete (s as Partial<Settings>).saveError
   s.columnOrder = Array.isArray(s.columnOrder) ? [...new Set(s.columnOrder.map(String).filter(Boolean))] : []

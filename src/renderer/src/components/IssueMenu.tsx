@@ -1,5 +1,6 @@
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { ActionIcon } from './ActionIcon'
+import { guardReason } from '../../../shared/runGuards'
 import type { BoardData, IssueUpdate, LinearIssue, StepChoice } from '../../../shared/types'
 import { Avatar, DocIcon, EstimateIcon, GlimpseIcon, MilestoneIcon, PRIORITY_LABEL, PriorityIcon, StatusIcon } from './LinearIcons'
 
@@ -81,15 +82,20 @@ export default function IssueMenu({ issue, board, mode, at, onMode, onUpdate, on
             ? [{ key: 'blocked', label: runBlocked, note: true, run: () => undefined }]
             : !runActions.length
               ? [{ key: 'none', label: `No actions for ${issue.stateName}`, note: true, run: () => undefined }]
-              : runActions.map((a) => ({
-              key: a.name,
-              label: a.label,
-              icon: <ActionIcon name={a.icon} />,
-              run: () => {
-                onRun(a.name)
-                onClose()
-              }
-            }))),
+              : runActions.map((a): Option => {
+                  // The action's "don't run when" conditions hold: say why instead of offering it.
+                  const held = guardReason(a, issue)
+                  if (held) return { key: a.name, label: held, icon: <ActionIcon name={a.icon} />, note: true, run: () => undefined }
+                  return {
+                    key: a.name,
+                    label: a.label,
+                    icon: <ActionIcon name={a.icon} />,
+                    run: () => {
+                      onRun(a.name)
+                      onClose()
+                    }
+                  }
+                })),
           ...statics()
         ]
       case 'actions':

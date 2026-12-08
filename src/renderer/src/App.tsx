@@ -9,7 +9,6 @@ import LogView from './components/LogView'
 import StepsView from './components/StepsView'
 import SettingsView from './components/SettingsView'
 import ProjectsView from './components/ProjectsView'
-import AutomationsView from './components/AutomationsView'
 import RunsView from './components/RunsView'
 import UsageView from './components/UsageView'
 import UpdateBanner from './components/UpdateBanner'
@@ -299,7 +298,7 @@ export default function App(): JSX.Element {
     (stateName: string): StepChoice[] => [
       ...(steps?.sets ?? [])
         .filter((s) => s.states.some((st) => st.toLowerCase() === stateName.toLowerCase()))
-        .map((s) => ({ name: s.name, label: setLabel(s), icon: s.icon })),
+        .map((s) => ({ name: s.name, label: setLabel(s), icon: s.icon, skipWhen: s.skipWhen })),
       { name: ASK_AGENT_ACTION, label: ASK_AGENT_ACTION, icon: 'chat' }
     ],
     [steps]
@@ -584,16 +583,9 @@ export default function App(): JSX.Element {
             />
           )}
           {view === 'usage' && <UsageView />}
-          {view === 'steps' && <StepsView settings={settings} states={board.allStates?.length ? board.allStates : board.states} />}
+          {view === 'steps' && <StepsView settings={settings} states={board.allStates?.length ? board.allStates : board.states} onSettingsSaved={setSettings} />}
           {view === 'settings' && settings && (
             <SettingsView settings={settings} onSaved={setSettings} />
-          )}
-          {view === 'automations' && settings && (
-            <AutomationsView
-              settings={settings}
-              states={board.allStates?.length ? board.allStates : board.states}
-              onSaved={setSettings}
-            />
           )}
           {view === 'projects' && settings && (
             <ProjectsView

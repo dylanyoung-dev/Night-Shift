@@ -49,7 +49,11 @@ function StepsInfo({ run }: { run: Run }): JSX.Element {
               <div key={index} className={`steps-pop-step ${s.status}`}>
                 <span className="dot" style={{ background: stepColor[s.status] }} aria-hidden="true" />
                 <span className="steps-pop-body">
-                  <span className="step-name">{s.name}</span>
+                  <span className="step-name">
+                    {s.branch && <span aria-label={`if ${s.branch}: `}>↳ </span>}
+                    {s.name}
+                    {s.verdict !== undefined && <span className="muted"> · {String(s.verdict)}</span>}
+                  </span>
                   {s.command && <span className="steps-pop-cmd">{s.command}</span>}
                 </span>
                 <span className="steps-pop-time">{duration(s.startedAt, s.endedAt)}</span>
@@ -151,6 +155,11 @@ export default function RunDetails({ issue, run, history, log, sets, onStart, on
           <TicketCostFact issueId={issue?.id ?? run?.issueId ?? null} runs={runs} />
         </div>
         {run?.branch && <div className="run-branch mono">{run.branch}</div>}
+        {run?.warning && (
+          <div className="banner inline" role="status">
+            {run.warning}
+          </div>
+        )}
 
         {runs.length > 0 && (
           <section className="run-sec" aria-label="Runs">

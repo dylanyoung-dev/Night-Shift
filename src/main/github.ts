@@ -533,3 +533,12 @@ export async function submitPrReview(token: string | null, url: string, event: P
   }
   cache.delete(url)
 }
+
+// The open pull request from this branch, for a passed run's outcomes: ready, draft or none.
+export async function branchPr(token: string | null, repo: { owner: string; name: string }, branch: string): Promise<'ready' | 'draft' | 'none'> {
+  const path = `/repos/${repo.owner}/${repo.name}/pulls?state=open&head=${encodeURIComponent(`${repo.owner}:${branch}`)}`
+  const list = (await api(token, 'GET', path)) as unknown
+  const prs = Array.isArray(list) ? (list as { draft?: boolean }[]) : []
+  if (!prs.length) return 'none'
+  return prs.some((p) => !p.draft) ? 'ready' : 'draft'
+}

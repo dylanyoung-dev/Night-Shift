@@ -3,6 +3,7 @@ import { readFileSync, writeFileSync } from 'fs'
 import { join } from 'path'
 import { globalRunKey, isActiveRun } from '../shared/types'
 import type { Automation, AutomationStatus, LinearIssue, LinearState, Run, Settings, StepSet, StepsFile } from '../shared/types'
+import { guardReason } from '../shared/runGuards'
 
 export interface SchedulerDeps {
   getSettings(): Settings
@@ -163,7 +164,12 @@ export class AutomationScheduler {
     const lastRun = (issueId: string): number => runs.find((r) => r.issueId === issueId)?.createdAt ?? 0
     const cooldown = a.cooldownHours * 3600_000
     const setFor = (issue: LinearIssue): StepSet => targets.find((t) => t.state.id === issue.stateId)!.set
-    const sorted = [...issues].sort((x, y) => rank(x.priority) - rank(y.priority) || x.sortOrder - y.sortOrder)
+    // Tickets the action's "don't run when" conditions rule out (blocked, open sub-tickets, ...) aren't picked.
+    const guarded = issues.filter((i) => guardReason(setFor(i), i))
+    const held = guarded.length
+      ? ` ${guarded.length} held back by the action's conditions (${guarded.slice(0, 3).map((i) => i.identifier).join(', ')}${guarded.length > 3 ? ', ...' : ''}).`
+      : ''
+    const sorted = issues.filter((i) => !guarded.includes(i)).sort((x, y) => rank(x.priority) - rank(y.priority) || x.sortOrder - y.sortOrder)
     const by = { id: a.id, name: a.name }
 
     if (a.mode === 'watch') {
@@ -189,13 +195,13 @@ export class AutomationScheduler {
       return {
         seen,
         ...(picked.length ? { lastRunAt: now } : {}),
-        lastResult: picked.length
+        lastResult: (picked.length
           ? `Picked up ${picked.map((i) => i.identifier).join(', ')}${waiting ? `; ${waiting} more waiting` : ''}.`
           : !issues.length
             ? `No tickets in ${a.states.join(', ')}.`
             : waiting
               ? `${waiting} waiting; ${active} of ${a.maxActive} already running.`
-              : 'Nothing new to pick up.'
+              : 'Nothing new to pick up.') + held
       }
     }
 
@@ -204,7 +210,7 @@ export class AutomationScheduler {
     if (!eligible.length && a.onlyIfTickets && !manual) {
       return {
         retryAt: now + Math.max(WAIT_RETRY_MS, s.pollSeconds * 1000),
-        lastResult: issues.length ? 'Waiting: every ticket ran recently or is running.' : `Waiting for tickets in ${a.states.join(', ')}.`
+        lastResult: (sorted.length ? 'Waiting: every ticket ran recently or is running.' : guarded.length ? 'Waiting.' : `Waiting for tickets in ${a.states.join(', ')}.`) + held
       }
     }
     const picked = eligible.slice(0, a.ticketsPerRun)
