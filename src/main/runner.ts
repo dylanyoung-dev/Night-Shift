@@ -208,7 +208,8 @@ export class Runner {
 `)
       return { error: msg }
     }
-    const def = this.deps.getSet(run.stepsName) ?? { name: run.stepsName, states: [], steps: [] }
+    // A chat has no action behind it (an action that happens to be named "Chat" isn't it).
+    const def = (run.chat ? undefined : this.deps.getSet(run.stepsName)) ?? { name: run.stepsName, states: [], steps: [] }
     const rs: RunStep = { name: 'Reply', type: 'claude', status: 'pending', sessionId: src.sessionId, cwd: src.cwd }
     run.steps.push(rs)
     run.currentStep = run.steps.length - 1
@@ -396,6 +397,43 @@ export class Runner {
     return run
   }
 
+  // A chat from Home: one Claude session about a project, working in the project's repo folder itself
+  // (no checkout, so it sees local config too). It waits for you after each answer, like any Claude
+  // step; replying after it ends picks the session back up.
+  startChat(o: { projectId: string | null; label: string; repo: string; base: string; prompt: string; command: string }): Run {
+    const runId = `chat-${Date.now().toString(36)}`
+    const first = o.prompt.split('\n').find((l) => l.trim())?.trim() ?? 'Chat'
+    const def: StepSet = { name: 'Chat', states: [], steps: [{ name: 'Claude', type: 'claude', run: o.command, cwd: 'repo', onFail: 'stop' }] }
+    const run: Run = {
+      id: runId,
+      issueId: `chat:${runId}`,
+      global: true,
+      chat: true,
+      projectId: o.projectId,
+      prompt: o.prompt,
+      repo: o.repo,
+      base: o.base,
+      identifier: o.label,
+      title: first.length > 90 ? `${first.slice(0, 89)}…` : first,
+      stepsName: 'Chat',
+      runner: 'local',
+      status: 'queued',
+      branch: o.base,
+      worktreeMode: 'nightshift',
+      worktree: o.repo,
+      steps: [{ name: 'Claude', type: 'claude', status: 'pending' }],
+      currentStep: -1,
+      createdAt: Date.now(),
+      logFile: join(this.dir, 'logs', `${runId}.log`),
+      logTail: ''
+    }
+    this.runs.unshift(run)
+    this.queue.push({ run, def })
+    this.changed()
+    this.pump()
+    return run
+  }
+
   stop(runId: string): void {
     const queued = this.queue.findIndex((a) => a.run.id === runId)
     if (queued >= 0 && this.queue[queued].resume) {
@@ -461,8 +499,11 @@ export class Runner {
     const agentWorktree = run.worktreeMode === 'agent'
     let worktreeReady = !agentWorktree && existsSync(run.worktree)
     // Global actions start with a fresh checkout of the base branch (run.steps[0]).
-    const offset = run.global ? 1 : 0
-    if (run.global) {
+    const offset = run.global && !run.chat ? 1 : 0
+    if (run.chat) {
+      this.log(run, `Night Shift: Chat about ${run.identifier}\nWorktree: ${run.repo} (the repo folder itself)\n`)
+      this.log(run, `\n▶ You: ${(run.prompt ?? '').split('\n').join('\n  ')}\n`)
+    } else if (run.global) {
       this.log(run, `Night Shift: ${run.stepsName} (global action, from ${run.branch})\n`)
       const rs = run.steps[0]
       run.currentStep = 0

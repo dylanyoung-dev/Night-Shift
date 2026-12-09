@@ -28,6 +28,7 @@ export interface HostOps {
   readEvents(runId: string): string | null
   startRun(issueId: string, setName: string | undefined, by: string, prompt?: string): Promise<Result<Run>>
   startGlobal(name: string, by: string): Result<Run>
+  startChat(projectId: string | null, prompt: string): Result<Run>
   stop(runId: string): void
   reply(runId: string, text: string): Result<{ ok: true }>
   finishStep(runId: string): Result<{ ok: true }>
@@ -332,6 +333,10 @@ export class HostServer {
     if (m === 'POST' && path === '/v1/runs/global') {
       const b = (await readJson(req)) as { name?: string }
       return reply(ops.startGlobal(String(b.name ?? ''), who.device))
+    }
+    if (m === 'POST' && path === '/v1/runs/chat') {
+      const b = (await readJson(req)) as { projectId?: string | null; prompt?: string }
+      return reply(ops.startChat(b.projectId ? String(b.projectId) : null, String(b.prompt ?? '')))
     }
     if (runMatch) {
       const [, id, what] = runMatch

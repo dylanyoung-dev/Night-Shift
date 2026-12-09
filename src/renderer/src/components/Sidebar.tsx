@@ -2,7 +2,7 @@ import type { NightShiftProject } from '../../../shared/types'
 import { ProjectMark } from './ProjectMark'
 import { Icon, type IconName } from './Icons'
 
-export type View = 'board' | 'agents' | 'steps' | 'runs' | 'usage' | 'settings' | 'projects'
+export type View = 'home' | 'board' | 'agents' | 'steps' | 'runs' | 'usage' | 'settings' | 'projects'
 
 interface Props {
   view: View
@@ -19,6 +19,7 @@ interface Props {
 }
 
 const items: { id: View; label: string; icon: IconName }[] = [
+  { id: 'home', label: 'Home', icon: 'home' },
   { id: 'board', label: 'Board', icon: 'board' },
   { id: 'agents', label: 'Running agents', icon: 'agents' },
   { id: 'steps', label: 'Actions', icon: 'actions' },

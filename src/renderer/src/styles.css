@@ -2896,6 +2896,47 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .fl-picked .fl-branches { margin-left: 0; }
 .fl-addbar { flex-direction: row; flex-wrap: wrap; align-items: center; gap: 10px; padding: 14px 22px; }
 
+/* Home: chats about a project's code */
+.hv-item-where { display: flex; align-items: center; gap: 6px; }
+.hv-empty, .hv-new { flex: 1 1 auto; min-height: 0; overflow-y: auto; display: flex; justify-content: center; padding: 48px 24px; }
+.hv-empty { flex-direction: column; align-items: center; text-align: center; gap: 8px; }
+.hv-new-inner { width: 100%; max-width: 760px; display: flex; flex-direction: column; gap: 14px; }
+.hv-new h2, .hv-empty h2 { margin: 0; font-size: 22px; font-weight: 700; color: var(--text-strong); }
+.hv-ask { display: flex; flex-direction: column; gap: 8px; padding: 10px; border: 1px solid var(--line-2); border-radius: 14px; background: var(--surface); box-shadow: var(--shadow-sm); }
+.hv-ask:focus-within { border-color: var(--accent-line); }
+.hv-input { width: 100%; resize: none; border: 0; background: none; padding: 6px 8px; font: inherit; font-size: 14px; line-height: 1.5; color: var(--text); }
+.hv-input:focus { outline: none; }
+.hv-ask-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.hv-project .a-input { height: 32px; }
+.hv-examples { display: flex; flex-wrap: wrap; gap: 8px; }
+.hv-example { padding: 7px 12px; border: 1px solid var(--line); border-radius: 999px; background: var(--surface); font: inherit; font-size: 12.5px; color: var(--text-2); text-align: left; cursor: pointer; }
+.hv-example:hover { border-color: var(--line-hover); color: var(--text); }
+.hv-chat { flex: 1 1 auto; min-height: 0; display: flex; flex-direction: column; }
+.hv-chat-head { flex-wrap: nowrap; gap: 8px; } /* the page's draggable title bar (actions-head) */
+.hv-chat-title { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.hv-chat-title h2 { margin: 0; font-size: 15px; font-weight: 700; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hv-chat-title .note { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.hv-scroll { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 24px; }
+.hv-thread { max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px; }
+.hv-msg { display: flex; gap: 10px; }
+.hv-msg.you { justify-content: flex-end; }
+.hv-bubble { max-width: 80%; padding: 10px 14px; border-radius: 14px 14px 4px 14px; background: color-mix(in srgb, var(--accent) 12%, var(--surface)); color: var(--text); font-size: 13.5px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.hv-avatar { flex: none; width: 26px; height: 26px; display: inline-flex; align-items: center; justify-content: center; border-radius: 8px; background: var(--claude-bg); color: var(--claude-ink); }
+.hv-parts { flex: 1 1 auto; min-width: 0; display: flex; flex-direction: column; gap: 10px; }
+.hv-text { font-size: 13.5px; color: var(--text); }
+.hv-text > :last-child, .hv-text p:last-child { margin-bottom: 0; }
+.hv-tools { display: flex; flex-direction: column; gap: 6px; }
+.hv-tools-head { align-self: flex-start; display: inline-flex; align-items: center; gap: 6px; padding: 4px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--surface-2); font: inherit; font-size: 12px; color: var(--text-2); cursor: pointer; }
+.hv-tools-head svg { transform: rotate(-90deg); transition: transform .12s ease; }
+.hv-tools-head[aria-expanded='true'] svg { transform: none; }
+.hv-tools-list { display: flex; flex-direction: column; gap: 6px; }
+.hv-working { align-self: center; font-size: 13px; color: var(--muted); animation: hv-pulse 1.4s ease-in-out infinite; }
+@keyframes hv-pulse { 50% { opacity: .45; } }
+@media (prefers-reduced-motion: reduce) { .hv-working { animation: none; } .hv-tools-head svg { transition: none; } }
+.hv-ended { margin: 0; }
+.hv-reply { flex: none; padding: 12px 24px 18px; border-top: 1px solid var(--line); }
+.hv-reply .hv-ask { max-width: 820px; margin: 0 auto; }
+
 /* automations in the Trigger card */
 .ta { display: flex; flex-direction: column; gap: 8px; }
 .ta-row { display: flex; align-items: center; gap: 8px; padding: 6px 8px 6px 6px; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }

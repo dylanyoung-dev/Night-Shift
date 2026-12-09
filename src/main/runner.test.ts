@@ -321,3 +321,17 @@ describe('run files', () => {
     expect(filesOf(dir, 'ign-1-gone')).toEqual([true, true, true])
   })
 })
+
+describe('chats from Home', () => {
+  it('runs Claude in the repo folder itself, with no checkout step, and logs your message', async () => {
+    const runner = makeRunner()
+    const run = runner.startChat({ projectId: 'p1', label: 'AmplifyUP', repo, base: 'main', prompt: 'How is Stripe set up?', command: 'claude -p "Context. How is Stripe set up?" --permission-mode auto' })
+    await vi.waitFor(() => expect(['done', 'failed', 'stopped']).toContain(run.status), { timeout: 15_000, interval: 50 })
+    expect(run).toMatchObject({ chat: true, global: true, status: 'done', identifier: 'AmplifyUP', title: 'How is Stripe set up?', issueId: `chat:${run.id}` })
+    expect(run.steps.map((s) => [s.name, s.status, s.cwd])).toEqual([['Claude', 'done', repo]])
+    expect(sentPrompt()).toBe('Context. How is Stripe set up?')
+    const log = readFileSync(run.logFile, 'utf8')
+    expect(log).toContain('▶ You: How is Stripe set up?')
+    expect(log).not.toContain('Check out')
+  })
+})

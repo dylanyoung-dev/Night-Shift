@@ -493,6 +493,9 @@ export interface Run {
   repo?: string // the checkout it works in, from the ticket's project when it started; missing = Settings' repo path
   base?: string // the base branch it started from, likewise
   global?: boolean // a global action: no ticket, runs from the base branch
+  chat?: boolean // a chat from Home (also global: no ticket); Claude works in the project's repo folder itself
+  projectId?: string | null // chat: the Night Shift project it's about; null = Settings' repo
+  prompt?: string // chat: the first message, as typed
   identifier: string
   title: string
   stepsName: string
@@ -831,6 +834,7 @@ export interface NightShiftApi {
   openStepsFile(): Promise<void>
   getRuns(): Promise<Run[]>
   startRun(issueId: string, setName?: string, prompt?: string): Promise<Run | { error: string }> // setName picks one of the state's sets; prompt is for Ask agent
+  startChat?(projectId: string | null, prompt: string): Promise<Run | { error: string }> // Home: ask Claude about a project's code
   startGlobalRun?(name: string): Promise<Run | { error: string }> // a global action, from the base branch
   stopRun(runId: string): Promise<void>
   openLog(runId: string): Promise<void>
@@ -883,6 +887,7 @@ export interface NightShiftApi {
   onAutomationStatus(cb: (status: Record<string, AutomationStatus>) => void): () => void
   onSettings(cb: (settings: Settings) => void): () => void // whole log file (last 4 MB if bigger)
   openInBrowser(url: string): Promise<void>
+  setTaskbarCount?(dataUrl: string | null, count: number): void // the taskbar icon's count of runs going (a drawn badge on Windows)
   pickFolder(startAt?: string): Promise<string | null>
   listBranches(repoPath: string, fetch?: boolean): Promise<RepoBranches>
   onBoard(cb: (board: BoardData) => void): () => void

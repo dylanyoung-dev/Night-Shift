@@ -18,6 +18,7 @@ import { DEFAULT_STATE, forSaving, loadState, loadViews, saveState, saveViews, t
 import BranchPicker from './components/BranchPicker'
 import { projectWhere, selectionKey } from '../../shared/projects'
 import AskAgentDialog from './components/AskAgentDialog'
+import HomeView from './components/HomeView'
 import { ActionIcon, setActionIcons } from './components/ActionIcon'
 import { Icon, PlayIcon } from './components/Icons'
 import { useWide, useWideSidebar } from './useWide'
@@ -27,7 +28,8 @@ const api = window.nightShift
 const LIVE_LOG_CHARS = 400_000 // about the last few thousand lines; Open log shows all of it
 
 export default function App(): JSX.Element {
-  const [view, setView] = useState<View>('board')
+  const [view, setView] = useState<View>('home')
+  const [chatId, setChatId] = useState<string | null>(null) // the chat open on Home
   const wide = useWide()
   const wideSidebar = useWideSidebar() // the full sidebar only from 2200px
   const [settings, setSettings] = useState<Settings | null>(null)
@@ -227,7 +229,14 @@ export default function App(): JSX.Element {
     void api.getRemoteStatus?.().then(setRemoteStatus)
     const offRemote = api.onRemoteStatus?.(setRemoteStatus)
     const offSteps = api.onStepsChanged?.(() => void api.getSteps().then(setSteps)) // changed on another machine
-    const offOpenRun = api.onOpenRun((runId) => setLogRunId(runId)) // a notification was clicked
+    // A notification was clicked: a chat opens on Home, any other run in its log.
+    const offOpenRun = api.onOpenRun((runId) => {
+      if (runId.startsWith('chat-')) {
+        setLogRunId(null)
+        setChatId(runId)
+        setView('home')
+      } else setLogRunId(runId)
+    })
     const offBoard = api.onBoard((b) => {
       setBoard(b)
       setSwitchingTo(null)
@@ -255,8 +264,16 @@ export default function App(): JSX.Element {
 
   // Running means working: a run waiting for your reply doesn't hold a slot (your reply queues if they're full).
   const runningCount = runs.filter((r) => r.status === 'running').length
-  const waitingCount = runs.filter((r) => r.status === 'waiting').length
+  // A chat waits for you after every answer; that isn't an agent needing you.
+  const waitingCount = runs.filter((r) => r.status === 'waiting' && !r.chat).length
   const queuedCount = runs.filter((r) => r.status === 'queued').length
+
+  // The taskbar icon shows how many runs are going: a small blue badge with the count.
+  useEffect(() => {
+    if (!window.nightShift.setTaskbarCount) return
+    if (!runningCount) return window.nightShift.setTaskbarCount(null, 0)
+    window.nightShift.setTaskbarCount(taskbarBadge(runningCount), runningCount)
+  }, [runningCount])
 
   // Latest run per ticket, for the cards.
   const latestRun = useMemo(() => {
@@ -276,8 +293,8 @@ export default function App(): JSX.Element {
   useEffect(() => {
     if (run) seedLog(run.id)
   }, [run?.id]) // eslint-disable-line react-hooks/exhaustive-deps
-  const activeRuns = runs.filter((r) => isActiveRun(r.status))
-  const needsYou = runs.filter((r) => r.status === 'waiting')
+  const activeRuns = runs.filter((r) => isActiveRun(r.status) && !(r.chat && r.status === 'waiting'))
+  const needsYou = runs.filter((r) => r.status === 'waiting' && !r.chat)
 
   // Shows the change right away, then main replaces the card with Linear's copy.
   // On failure main has already put Linear's version back; the banner says why.
@@ -582,6 +599,7 @@ export default function App(): JSX.Element {
               covered={!!logRun}
             />
           )}
+          {view === 'home' && settings && <HomeView settings={settings} runs={runs} chatId={chatId} onChat={setChatId} onOpenLog={(id) => setLogRunId(id)} />}
           {view === 'usage' && <UsageView />}
           {view === 'steps' && <StepsView settings={settings} states={board.allStates?.length ? board.allStates : board.states} onSettingsSaved={setSettings} />}
           {view === 'settings' && settings && (
@@ -643,4 +661,26 @@ function applyLocally(issue: LinearIssue, u: IssueUpdate, board: BoardData): Lin
     next.labels = u.labelIds.map((id) => known.get(id)).filter((l): l is NonNullable<typeof l> => Boolean(l))
   }
   return next
+}
+
+// A 32px round badge with the count (9+ above nine), drawn for the Windows taskbar overlay.
+function taskbarBadge(n: number): string | null {
+  const c = document.createElement('canvas')
+  c.width = c.height = 32
+  const g = c.getContext('2d')
+  if (!g) return null
+  g.fillStyle = '#2563eb'
+  g.beginPath()
+  g.arc(16, 16, 15, 0, Math.PI * 2)
+  g.fill()
+  g.lineWidth = 2
+  g.strokeStyle = '#ffffff'
+  g.stroke()
+  const text = n > 9 ? '9+' : String(n)
+  g.fillStyle = '#ffffff'
+  g.font = `bold ${text.length > 1 ? 15 : 19}px "Segoe UI", system-ui, sans-serif`
+  g.textAlign = 'center'
+  g.textBaseline = 'middle'
+  g.fillText(text, 16, 17)
+  return c.toDataURL('image/png')
 }

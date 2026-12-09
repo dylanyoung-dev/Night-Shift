@@ -185,7 +185,9 @@ const runner: Runner = new Runner({
   },
   onTicketsChanged: (run, ticket) => queueTicketSync(ticket !== undefined ? ticket : run.global ? null : run.issueId),
   onOutput: (runId, chunk) => send('run-output', runId, chunk),
-  onWaiting: (run) => notifyWaiting(run.id, run.identifier, run.waiting?.reason ?? 'Claude needs you'),
+  // A chat waits after every answer: say it answered, and only when the window isn't in front.
+  onWaiting: (run) =>
+    run.chat ? !win?.isFocused() && notifyWaiting(run.id, `${run.identifier} chat`, 'Claude answered') : notifyWaiting(run.id, run.identifier, run.waiting?.reason ?? 'Claude needs you'),
   getSet: (name) => loadSteps(getSettings().repoPath).sets.find((x) => x.name.toLowerCase() === name.toLowerCase()),
   prAtEnd: async (run) => {
     const token = getGithubToken()
@@ -350,6 +352,25 @@ function askAgent(issue: LinearIssue, prompt: string | undefined, where: { repo:
   const full = `You're working on Linear ticket ${issue.identifier}: ${issue.title}\n\n${text}`
   const run = `claude -p "${full.replace(/["\\]/g, '\\$&')}" ${CLAUDE_RUN_FLAGS}`
   return runner.start(issue, { name: ASK_AGENT_ACTION, states: [], steps: [{ name: ASK_AGENT_ACTION, type: 'claude', run, onFail: 'stop' }] }, undefined, where)
+}
+
+// A chat from Home: Claude works in the project's repo folder (Settings' repo for none) with the
+// usual run permissions, so it can read the code and local config without asking.
+function startChatHere(projectId: string | null, prompt: string): Run | { error: string } {
+  const text = (prompt ?? '').trim()
+  if (!text) return { error: 'Type a question first.' }
+  const s = getSettings()
+  const project = projectId ? s.projects.find((p) => p.id === projectId) ?? null : null
+  if (projectId && !project) return { error: 'That project is no longer set up. Pick another.' }
+  const where = projectWhere(project, s)
+  if (!where.repo) return { error: noRepo({ project }) }
+  if (!existsSync(where.repo)) return { error: `The repo folder ${where.repo} doesn't exist.` }
+  const name = project?.name ?? 'this repo'
+  const full =
+    `You're helping with ${name}. You're in its repo (${where.repo}${where.base ? `, base branch ${where.base}` : ''}). ` +
+    `Answer questions about the code and help with what's asked. This is the person's own checkout: don't commit, push, or switch branches, and only change files when asked.\n\n${text}`
+  const command = `claude -p "${full.replace(/["\\]/g, '\\$&')}" ${CLAUDE_RUN_FLAGS}`
+  return runner.startChat({ projectId: project?.id ?? null, label: project?.name ?? 'Default repo', repo: where.repo, base: where.base, prompt: text, command })
 }
 
 // Where a ticket's agents work: its Night Shift project's folder and base branch, or Settings'.
@@ -616,6 +637,7 @@ const ops: HostOps = {
   },
   startRun: (issueId, setName, _by, prompt) => startRunHere(issueId, setName, prompt),
   startGlobal: (name) => startGlobalHere(name),
+  startChat: (projectId, prompt) => startChatHere(projectId, prompt),
   stop: (id) => runner.stop(id),
   reply: (id, text) => runner.reply(id, text),
   finishStep: (id) => runner.finishStep(id),
@@ -705,7 +727,10 @@ function noteWaiting(runs: Run[], initial = false): void {
     if (r.status !== 'waiting') waitingSeen.delete(r.id)
     else if (!waitingSeen.has(r.id)) {
       waitingSeen.add(r.id)
-      if (!initial) notifyWaiting(r.id, r.identifier, r.waiting?.reason ?? 'Claude needs you')
+      if (initial) continue
+      if (r.chat) {
+        if (!win?.isFocused()) notifyWaiting(r.id, `${r.identifier} chat`, 'Claude answered')
+      } else notifyWaiting(r.id, r.identifier, r.waiting?.reason ?? 'Claude needs you')
     }
   }
 }
@@ -1249,6 +1274,9 @@ function registerIpc(): void {
   )
   // A global action from the Run menu: no ticket, runs from the base branch.
   ipcMain.handle('runs:startGlobal', (_e, name: string) => (remoteMode() ? viaHost('POST', '/runs/global', { name }) : startGlobalHere(name)))
+  ipcMain.handle('runs:startChat', (_e, projectId: string | null, prompt: string) =>
+    remoteMode() ? viaHost('POST', '/runs/chat', { projectId, prompt }) : startChatHere(projectId ?? null, String(prompt ?? ''))
+  )
   const runPath = (id: string, what: string): string => `/runs/${encodeURIComponent(String(id))}/${what}`
   ipcMain.handle('runs:stop', (_e, runId: string) => (remoteMode() ? viaHost('POST', runPath(runId, 'stop')) : runner.stop(runId)))
   ipcMain.handle('runs:reply', (_e, runId: string, text: string) =>
@@ -1280,6 +1308,13 @@ function registerIpc(): void {
     return res.canceled ? null : res.filePaths[0] ?? null
   })
   ipcMain.handle('git:branches', (_e, repoPath: string, fetch?: boolean) => listBranches(repoPath, Boolean(fetch)))
+  // Runs going, on the taskbar icon: Windows shows the window's drawn badge as an overlay; macOS
+  // and Linux have a badge count of their own.
+  ipcMain.on('taskbar:count', (_e, dataUrl: string | null, count: number) => {
+    if (process.platform === 'win32') {
+      win?.setOverlayIcon(dataUrl && count > 0 ? nativeImage.createFromDataURL(dataUrl) : null, count > 0 ? `${count} ${count === 1 ? 'run' : 'runs'} going` : '')
+    } else app.setBadgeCount(Math.max(0, count))
+  })
   ipcMain.handle('open:url', async (_e, url: string) => {
     if (/^https:\/\//.test(url)) await shell.openExternal(url)
   })
