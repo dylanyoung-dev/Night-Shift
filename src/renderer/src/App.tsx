@@ -370,8 +370,8 @@ export default function App(): JSX.Element {
       setMessage(res.error)
       return null
     }
+    // Don't open the ticket: starting from a card's menu should leave the board as it was.
     setMessage(null)
-    setSelectedIssue(issueId)
     return res
   }
 
