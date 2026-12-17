@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { ASK_AGENT_ACTION, type StepChoice } from '../../../shared/types'
 import { ActionIcon } from './ActionIcon'
 
@@ -17,6 +17,25 @@ export default function ActionMenu({ actions, onPick, title, small, up = true }:
   const list = useRef<HTMLUListElement>(null)
   const configured = actions.filter((a) => a.name !== ASK_AGENT_ACTION)
   const ask = actions.find((a) => a.name === ASK_AGENT_ACTION)
+
+  // Opens rightwards from the button, unless that would run off the window: then it lines up with
+  // the button's right edge instead (a button at the right of a panel).
+  const [end, setEnd] = useState(false)
+  useLayoutEffect(() => {
+    if (!open) return setEnd(false)
+    const r = list.current?.getBoundingClientRect()
+    if (!r) return
+    // The nearest box that cuts off what sticks out of it, or the window.
+    let edge = window.innerWidth
+    for (let el = wrap.current?.parentElement; el; el = el.parentElement) {
+      const s = getComputedStyle(el)
+      if (s.overflowX !== 'visible' || s.overflowY !== 'visible') {
+        edge = Math.min(edge, el.getBoundingClientRect().right)
+        break
+      }
+    }
+    if (r.right > edge - 8) setEnd(true)
+  }, [open])
 
   useEffect(() => {
     if (!open) return
@@ -61,7 +80,7 @@ export default function ActionMenu({ actions, onPick, title, small, up = true }:
         Run action <span aria-hidden="true">▾</span>
       </button>
       {open && (
-        <ul ref={list} className={`issue-menu-list action-menu-list${up ? ' up' : ''}`} role="menu" aria-label={title} onKeyDown={move}>
+        <ul ref={list} className={`issue-menu-list action-menu-list${up ? ' up' : ''}${end ? ' end' : ''}`} role="menu" aria-label={title} onKeyDown={move}>
           {configured.map(item)}
           {configured.length > 0 && ask && <li role="separator" className="action-menu-sep" />}
           {ask && item(ask)}

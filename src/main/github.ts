@@ -168,6 +168,7 @@ function statusOf(repo: RawRepo, p: RawPr, items: PrCheck[]): PrStatus {
     checks: { state: checks, items },
     autoMerge: !!p.autoMergeRequest,
     headRef: p.headRefName,
+    ...(p.headRefOid ? { headSha: p.headRefOid } : {}),
     baseRef: p.baseRefName,
     mergeMethod: repo.squashMergeAllowed ? 'squash' : repo.mergeCommitAllowed ? 'merge' : 'rebase'
   }
@@ -470,26 +471,19 @@ export async function fetchPrFiles(token: string | null, url: string): Promise<P
     if (batch.length < 100) break
   }
   // Review comments already on the pull request, to show beside their lines.
-  type RawComment = { id: number; path: string; side?: string; line?: number | null; start_line?: number | null; body?: string; created_at?: string; user?: { login?: string }; in_reply_to_id?: number }
-  const comments: PrLineComment[] = []
-  for (let page = 1; page <= 10; page++) {
-    const batch = (await api(token, 'GET', `${repo}/pulls/${number}/comments?per_page=100&page=${page}`).catch(() => [])) as unknown as RawComment[]
-    if (!Array.isArray(batch)) break
-    for (const c of batch) {
-      comments.push({
-        id: c.id,
-        path: c.path,
-        side: c.side === 'LEFT' ? 'LEFT' : 'RIGHT',
-        line: typeof c.line === 'number' ? c.line : null,
-        ...(typeof c.start_line === 'number' ? { startLine: c.start_line } : {}),
-        author: c.user?.login ?? '',
-        body: c.body ?? '',
-        createdAt: c.created_at ?? '',
-        ...(c.in_reply_to_id ? { replyTo: c.in_reply_to_id } : {})
-      })
-    }
-    if (batch.length < 100) break
-  }
+  // Plus the reviews' overall comments and the latest own commit, to tell which feedback is still to fix.
+  type RawReview = { body?: string; submitted_at?: string; user?: { login?: string } }
+  type RawCommit = { parents?: unknown[]; commit?: { committer?: { date?: string } } }
+  const [comments, reviews, commits] = await Promise.all([
+    reviewComments(token, repo, number).catch(() => []),
+    (api(token, 'GET', `${repo}/pulls/${number}/reviews?per_page=100`) as unknown as Promise<RawReview[]>).catch(() => []),
+    (api(token, 'GET', `${repo}/pulls/${number}/commits?per_page=100`) as unknown as Promise<RawCommit[]>).catch(() => [])
+  ])
+  const reviewNotes = (Array.isArray(reviews) ? reviews : [])
+    .filter((r) => r.body?.trim() && r.submitted_at)
+    .map((r) => ({ author: r.user?.login ?? '', body: r.body ?? '', createdAt: r.submitted_at ?? '' }))
+  const own = (Array.isArray(commits) ? commits : []).filter((c) => (c.parents?.length ?? 1) < 2)
+  const lastCommitAt = own[own.length - 1]?.commit?.committer?.date
   return {
     url,
     title: pr.title ?? '',
@@ -501,9 +495,40 @@ export async function fetchPrFiles(token: string | null, url: string): Promise<P
     deletions: pr.deletions ?? files.reduce((n, f) => n + f.deletions, 0),
     changedFiles: pr.changed_files ?? files.length,
     files,
-    comments
+    comments,
+    reviewNotes,
+    ...(lastCommitAt ? { lastCommitAt } : {})
   }
 }
+
+// The pull request's line and file comments (and replies), 1000 at most.
+async function reviewComments(token: string | null, repo: string, number: string): Promise<PrLineComment[]> {
+  type RawComment = { id: number; path: string; side?: string; line?: number | null; start_line?: number | null; body?: string; created_at?: string; user?: { login?: string }; in_reply_to_id?: number; subject_type?: string }
+  const comments: PrLineComment[] = []
+  for (let page = 1; page <= 10; page++) {
+    const batch = (await api(token, 'GET', `${repo}/pulls/${number}/comments?per_page=100&page=${page}`)) as unknown as RawComment[]
+    if (!Array.isArray(batch)) break
+    for (const c of batch) {
+      comments.push({
+        id: c.id,
+        path: c.path,
+        side: c.side === 'LEFT' ? 'LEFT' : 'RIGHT',
+        line: typeof c.line === 'number' ? c.line : null,
+        ...(typeof c.start_line === 'number' ? { startLine: c.start_line } : {}),
+        author: c.user?.login ?? '',
+        body: c.body ?? '',
+        createdAt: c.created_at ?? '',
+        ...(c.in_reply_to_id ? { replyTo: c.in_reply_to_id } : {}),
+        ...(c.subject_type === 'file' ? { onFile: true } : {})
+      })
+    }
+    if (batch.length < 100) break
+  }
+  return comments
+}
+
+// The label that sends a pull request to the review fix action (its first step, and /review-fix, need it).
+export const REVIEW_FIX_LABEL = 'needs-review-fix'
 
 // Submits a review on the pull request: approve, request changes or just comment. Needs the token's
 // Pull requests permission set to Read and write. GitHub doesn't let you approve your own pull request.
@@ -512,20 +537,47 @@ export async function submitPrReview(token: string | null, url: string, event: P
   if (!m) throw new Error('Not a GitHub pull request link.')
   const [, owner, name, number] = m
   const repo = `/repos/${encodeURIComponent(owner)}/${encodeURIComponent(name)}`
-  try {
-    const lineComments = comments.map((c) => ({
+  // A review's comments can only be on lines; comments on a whole file go on their own, after it.
+  const fileComments = comments.filter((c) => c.onFile)
+  const lineComments = comments
+    .filter((c) => !c.onFile)
+    .map((c) => ({
       path: c.path,
       body: c.body,
       side: c.side,
       line: c.line,
       ...(c.startLine && c.startLine !== c.line ? { start_line: c.startLine, start_side: c.startSide ?? c.side } : {})
     }))
-    await api(token, 'POST', `${repo}/pulls/${number}/reviews`, {
-      event,
-      ...(body.trim() ? { body: body.trim() } : {}),
-      ...(commitId ? { commit_id: commitId } : {}),
-      ...(lineComments.length ? { comments: lineComments } : {})
-    })
+  let text = body.trim()
+  if (!text && event === 'REQUEST_CHANGES' && !lineComments.length) text = 'See the comments on the files.'
+  try {
+    // A plain comment with only file comments needs no review around them.
+    if (event !== 'COMMENT' || text || lineComments.length)
+      await api(token, 'POST', `${repo}/pulls/${number}/reviews`, {
+        event,
+        ...(text ? { body: text } : {}),
+        ...(commitId ? { commit_id: commitId } : {}),
+        ...(lineComments.length ? { comments: lineComments } : {})
+      })
+    let sha = commitId
+    if (fileComments.length && !sha) sha = ((await api(token, 'GET', `${repo}/pulls/${number}`)) as { head?: { sha?: string } }).head?.sha
+    for (const [i, c] of fileComments.entries()) {
+      try {
+        await api(token, 'POST', `${repo}/pulls/${number}/comments`, { body: c.body, path: c.path, commit_id: sha, subject_type: 'file' })
+      } catch (err) {
+        const sent = lineComments.length || text ? 'The review went, but ' : ''
+        throw new Error(`${sent}${fileComments.length - i} of ${fileComments.length} file comments didn't (${c.path}): ${(err as Error).message}`)
+      }
+    }
+    // Comments posted from here are feedback to fix: label the pull request the way a review that found
+    // problems does, or the review fix action (and /review-fix) stops at once with "nothing to fix".
+    if (event !== 'APPROVE' && (text || comments.length)) {
+      try {
+        await api(token, 'POST', `${repo}/issues/${number}/labels`, { labels: [REVIEW_FIX_LABEL] })
+      } catch (err) {
+        throw new Error(`The comments went, but the ${REVIEW_FIX_LABEL} label didn't, so Review fix will skip them. Add it on GitHub: ${(err as Error).message}`)
+      }
+    }
   } catch (err) {
     const msg = (err as Error).message
     if (/not accessible|forbidden|403/i.test(msg)) throw new Error("GitHub won't let this token review. Give it Pull requests: Read and write in Settings › GitHub.")

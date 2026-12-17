@@ -97,7 +97,8 @@ function barPath(cx: number, w: number, y0: number, y1: number, r = 4): string {
 // Shift's runs). Bars and lines have their own scales, so there are no numbers on the side; hover
 // shows the day's figures. Today isn't over: its bar is outlined up to where it's heading and the
 // lines run dotted to hollow dots (see projectCurrent).
-export function ComboChart({ days, tokens }: { days: ComboDay[]; tokens: (n: number) => string }): JSX.Element {
+// ticketsPerDay: the usual day for today's ticket projection (the 30-day average); without it, the last 7 days.
+export function ComboChart({ days, tokens, ticketsPerDay }: { days: ComboDay[]; tokens: (n: number) => string; ticketsPerDay?: number }): JSX.Element {
   const [ref, width] = useWidth<HTMLDivElement>()
   const [hover, setHover] = useState<number | null>(null)
   const H = 240
@@ -113,7 +114,7 @@ export function ComboChart({ days, tokens }: { days: ComboDay[]; tokens: (n: num
   const ns = days.map((d) => d.ns)
   const elapsed = live ? elapsedOf(days[last].date, 1) : 1
   const project = (vals: number[]): number => (live ? projectCurrent(vals[last], elapsed, vals.slice(Math.max(0, last - 7), last)) : vals[last] ?? 0)
-  const pT = project(tk)
+  const pT = live && ticketsPerDay !== undefined ? tk[last] + (1 - elapsed) * ticketsPerDay : project(tk)
   const pYou = project(you)
   const pNs = project(ns)
   const tMax = niceMax(Math.max(1, pT, ...tk))
@@ -198,7 +199,7 @@ export function ComboChart({ days, tokens }: { days: ComboDay[]; tokens: (n: num
             </div>
           )}
           <div className="tip-row">
-            <span>Your sessions</span>
+            <span>Other Claude Code sessions</span>
             <b>{tokens(h.you)}</b>
           </div>
           <div className="tip-row">

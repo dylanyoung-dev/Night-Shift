@@ -397,7 +397,7 @@ export class Runner {
     return run
   }
 
-  // A chat from Home: one Claude session about a project, working in the project's repo folder itself
+  // A chat from the Chat page: one Claude session about a project, working in the project's repo folder itself
   // (no checkout, so it sees local config too). It waits for you after each answer, like any Claude
   // step; replying after it ends picks the session back up.
   startChat(o: { projectId: string | null; label: string; repo: string; base: string; prompt: string; command: string }): Run {

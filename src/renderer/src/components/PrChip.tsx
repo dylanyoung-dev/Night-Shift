@@ -19,13 +19,26 @@ export function ChecksIcon({ state }: { state: PrStatus['checks']['state'] }): J
   )
 }
 
+// Turning arrows: this status is being looked at again and may change.
+export function RecheckIcon(): JSX.Element {
+  return (
+    <svg className="pr-recheck" width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.6" strokeLinecap="round" strokeLinejoin="round" aria-label="Rechecking">
+      <path d="M20 12a8 8 0 0 1-14 5.3M4 12a8 8 0 0 1 14-5.3" />
+      <path d="M18 2.5v4.2h-4.2M6 21.5v-4.2h4.2" />
+    </svg>
+  )
+}
+
+export const isRechecking = (s: PrStatus | null): boolean => !!s && (s.state === 'open' || s.state === 'draft') && (!!s.rechecking || s.merge === 'unknown')
+
 export function prSummary(s: PrStatus): string {
   const failing = s.checks.items.filter((c) => c.state === 'failure').map((c) => c.name)
   const parts = [
     `Pull request #${s.number}: ${s.state}`,
     s.merge === 'conflicts' ? 'merge conflicts' : s.merge === 'behind' ? 'behind the base branch' : s.merge === 'blocked' ? 'blocked by branch protection' : null,
     s.checks.state === 'failure' ? `failed: ${failing.join(', ')}` : s.checks.state === 'pending' ? 'checks running' : s.checks.state === 'success' ? 'checks passed' : null,
-    s.review === 'approved' ? 'approved' : s.review === 'changes_requested' ? 'changes requested' : s.review === 'review_required' ? 'needs review' : null
+    s.review === 'approved' ? 'approved' : s.review === 'changes_requested' ? 'changes requested' : s.review === 'review_required' ? 'needs review' : null,
+    isRechecking(s) ? 'GitHub is rechecking whether it can merge' : null
   ]
   return parts.filter(Boolean).join(' · ')
 }
@@ -46,6 +59,7 @@ export default function PrChip({ pr, onOpen }: { pr: LinearPullRequest; onOpen(e
       <PullRequestIcon status={status?.state ?? pr.status} />#{pr.number}
       {status && <ChecksIcon state={status.checks.state} />}
       {problem && <span className="pr-problem">{problem.text}</span>}
+      {isRechecking(status) && <RecheckIcon />}
       {failed && <span className="pr-problem pr-unknown" aria-label="Couldn't get checks from GitHub">?</span>}
     </button>
   )

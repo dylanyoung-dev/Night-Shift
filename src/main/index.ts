@@ -354,7 +354,7 @@ function askAgent(issue: LinearIssue, prompt: string | undefined, where: { repo:
   return runner.start(issue, { name: ASK_AGENT_ACTION, states: [], steps: [{ name: ASK_AGENT_ACTION, type: 'claude', run, onFail: 'stop' }] }, undefined, where)
 }
 
-// A chat from Home: Claude works in the project's repo folder (Settings' repo for none) with the
+// A chat from the Chat page: Claude works in the project's repo folder (Settings' repo for none) with the
 // usual run permissions, so it can read the code and local config without asking.
 function startChatHere(projectId: string | null, prompt: string): Run | { error: string } {
   const text = (prompt ?? '').trim()
@@ -1164,20 +1164,25 @@ function registerIpc(): void {
     if (event !== 'APPROVE' && event !== 'REQUEST_CHANGES' && event !== 'COMMENT') return { error: 'Unknown review type.' }
     const text = typeof body === 'string' ? body.slice(0, 60_000) : ''
     const side = (v: unknown): 'LEFT' | 'RIGHT' | null => (v === 'LEFT' || v === 'RIGHT' ? v : null)
-    const lines: PrDraftComment[] = (Array.isArray(comments) ? comments : []).slice(0, 200).flatMap((c) => {
+    const lines: PrDraftComment[] = (Array.isArray(comments) ? comments : []).slice(0, 200).flatMap((c): PrDraftComment[] => {
       const r = (c ?? {}) as Record<string, unknown>
+      if (typeof r.path !== 'string' || typeof r.body !== 'string' || !r.body.trim()) return []
+      if (r.onFile === true) return [{ path: r.path, side: 'RIGHT' as const, line: 0, body: r.body.slice(0, 60_000), onFile: true }]
       const s = side(r.side)
       const line = Number(r.line)
-      if (typeof r.path !== 'string' || !s || !Number.isInteger(line) || line < 1 || typeof r.body !== 'string' || !r.body.trim()) return []
+      if (!s || !Number.isInteger(line) || line < 1) return []
       const start = Number(r.startLine)
       return [{ path: r.path, side: s, line, body: r.body.slice(0, 60_000), ...(Number.isInteger(start) && start >= 1 && start < line ? { startLine: start, startSide: side(r.startSide) ?? s } : {}) }]
     })
+    // Never drop a comment quietly: the screen clears its drafts once this says yes.
+    const given = Array.isArray(comments) ? comments.length : 0
+    if (lines.length !== given) return { error: `${given - lines.length} of ${given} comments aren't in a form GitHub takes, so nothing was posted.` }
     if (event !== 'APPROVE' && !text.trim() && !lines.length) return { error: 'Write a comment first.' }
     if (event === 'REQUEST_CHANGES' && !text.trim() && !lines.length) return { error: 'Say what to change.' }
     try {
       await submitPrReview(getGithubToken(), url, event, text, lines, typeof commitId === 'string' && /^[0-9a-f]{7,40}$/.test(commitId) ? commitId : undefined)
-      log.info(`reviewed ${url}: ${event}${lines.length ? ` with ${lines.length} line comments` : ''}`)
-      return { ok: true }
+      log.info(`reviewed ${url}: ${event}${lines.length ? ` with ${lines.length} comments` : ''}`)
+      return { ok: true, posted: lines.length }
     } catch (err) {
       return { error: (err as Error).message }
     }

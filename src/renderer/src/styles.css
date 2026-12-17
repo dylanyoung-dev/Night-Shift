@@ -894,6 +894,17 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .glimpse-list button { display: flex; align-items: center; gap: 8px; width: 100%; background: none; border: 0; padding: 6px 4px; border-radius: 6px; text-align: left; color: var(--text-2); font-size: 13px; cursor: pointer; min-width: 0; }
 .glimpse-list button:hover { background: var(--raised); }
 .glimpse-list .t { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* Linked tickets: one small group per kind. Open blockers get an amber edge so they read at a glance. */
+.glimpse-links + .glimpse-links { margin-top: 8px; }
+.glimpse-links-kind { margin: 2px 0 2px 4px; font-size: 11.5px; font-weight: 600; color: var(--muted); }
+.glimpse-links.blocking { border-left: 2px solid var(--warn); padding-left: 6px; margin-left: -8px; }
+.glimpse-links.blocking .glimpse-links-kind { color: var(--warn); }
+.glimpse-links .glimpse-list button .t + .note { margin-left: auto; flex: none; padding-left: 8px; }
+.glimpse-list button.done .t { color: var(--muted); text-decoration: line-through; }
+.glimpse-list .glimpse-link-run { padding: 0 4px 6px 30px; margin-top: -4px; gap: 6px; font-size: 11.5px; color: var(--muted); }
+.glimpse-list .glimpse-link-run .dot { width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.glimpse-list .glimpse-link-run:hover { background: none; color: var(--text); }
+.glimpse-list .glimpse-link-run:disabled { cursor: default; }
 .comment { border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px; margin-top: 10px; background: var(--bg); }
 .comment.reply { margin: 10px 0 0 16px; background: var(--panel); }
 .comment-head { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text); margin-bottom: 4px; }
@@ -913,6 +924,23 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .md code { font-family: var(--font-mono); font-size: 12px; background: var(--raised); border: 1px solid var(--line-2); border-radius: 4px; padding: 0 4px; }
 .md pre.md-code { background: var(--bg); border: 1px solid var(--line-2); border-radius: 8px; padding: 10px 12px; overflow: auto; margin: 0 0 10px; }
 .md pre.md-code code { background: none; border: 0; padding: 0; white-space: pre; }
+/* JSON in a description or comment, shown as labelled fields */
+.json-card { position: relative; margin: 0 0 10px; padding: 10px 12px 8px; border: 1px solid var(--line-2); border-radius: 8px; background: var(--bg); font-size: 12.5px; }
+.json-fields { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 5px 14px; margin: 0; }
+.json-fields.nested { margin-top: 2px; padding: 6px 0 2px 10px; border-left: 2px solid var(--line-2); }
+.json-row { display: contents; }
+.json-row dt { color: var(--muted); font-size: 11.5px; padding-top: 2px; }
+.json-row dd { margin: 0; min-width: 0; color: var(--text); overflow-wrap: anywhere; line-height: 1.45; }
+.json-chip { display: inline-block; padding: 1px 7px; border-radius: 999px; background: var(--raised); border: 1px solid var(--line-2); font-size: 11.5px; line-height: 1.5; color: var(--text-2); }
+.json-chip.yes { color: var(--good, var(--text-2)); }
+.json-num { font-family: var(--font-mono); font-size: 12px; }
+.json-null { color: var(--muted); }
+.json-list { display: inline-flex; flex-wrap: wrap; gap: 4px; }
+.json-items { margin: 0; padding-left: 18px; }
+.json-items > li + li { margin-top: 6px; }
+.json-raw { margin: 0 !important; }
+.json-toggle { display: block; margin: 8px 0 0 auto; padding: 0; border: 0; background: none; color: var(--muted); font: inherit; font-size: 11px; cursor: pointer; }
+.json-toggle:hover { color: var(--text); text-decoration: underline; }
 .md blockquote { margin: 0 0 10px; padding-left: 12px; border-left: 3px solid var(--line-3); color: var(--muted); }
 .md hr { border: 0; border-top: 1px solid var(--line-2); margin: 14px 0; }
 .md a { color: var(--accent); text-decoration: none; }
@@ -1015,6 +1043,9 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .pr-checks.failure { color: var(--bad); }
 .pr-checks.pending { width: 10px; height: 10px; border-radius: 50%; border: 1.6px solid var(--line-3); border-top-color: var(--warn); animation: spin .9s linear infinite; }
 @media (prefers-reduced-motion: reduce) { .pr-checks.pending { animation-duration: 2.7s; } }
+/* The status beside it may be out of date: GitHub is rechecking whether the PR can merge. */
+.pr-recheck { flex: none; display: inline-block; vertical-align: -1px; margin-left: 4px; opacity: .75; animation: spin 1.6s linear infinite; }
+@media (prefers-reduced-motion: reduce) { .pr-recheck { animation: none; } }
 
 .pr-strip { flex: none; display: flex; flex-direction: column; gap: 10px; padding: 10px 14px; border-bottom: 1px solid var(--line); }
 .pr-row { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
@@ -1210,6 +1241,7 @@ body.resizing, body.resizing * { cursor: col-resize !important; user-select: non
 .action-menu { position: relative; display: inline-flex; }
 .action-menu-list { position: absolute; left: 0; top: calc(100% + 4px); z-index: 60; min-width: 220px; max-height: 320px; padding: 4px; background: var(--menu); border: 1px solid var(--line-3); border-radius: 10px; box-shadow: var(--shadow-lg); }
 .action-menu-list.up { top: auto; bottom: calc(100% + 4px); }
+.action-menu-list.end { left: auto; right: 0; }
 .action-menu-list .issue-menu-item:hover, .action-menu-list .issue-menu-item:focus-visible { background: var(--hover-2); outline: none; }
 .action-menu-sep { height: 1px; margin: 4px 6px; background: var(--line-2); }
 .ask-agent { width: min(560px, calc(100vw - 32px)); padding: 20px; border: 1px solid var(--line-2); border-radius: 12px; background: var(--panel); color: var(--text); }
@@ -1664,7 +1696,7 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .daychart .flow-dot.s1 { fill: var(--cat-1); }
 .daychart .flow-dot.s2 { fill: var(--cat-2); }
 .flow-legend { margin-top: -6px; }
-/* Usage page series colors: your sessions in indigo, Night Shift (Claude's runs) in Claude's terracotta. */
+/* Usage page series colors: other Claude Code sessions in indigo, Night Shift (Claude's runs) in Claude's terracotta. */
 .usage-page { --cat-1: #7383f2; --cat-2: #d06a48; }
 @media (prefers-color-scheme: light) { .usage-page { --cat-1: #4555d6; --cat-2: #c45a38; } }
 /* Trends: a quiet line of text under the chart title. The unfinished day or week: a dotted run
@@ -2464,6 +2496,15 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .cr-list li.on > button { background: var(--sel-bg); color: var(--text); }
 .cr-list li.viewed .cr-name { opacity: .55; }
 .cr-list li.note { padding: 6px; }
+/* The file tree: folders (fold with a click), files indented under them. */
+.cr-tree li > button { gap: 6px; padding-top: 3px; padding-bottom: 3px; }
+.cr-dir-row > button { color: var(--text-2); }
+.cr-dir-row > button svg { flex: none; color: var(--muted); }
+.cr-dir-row .cr-base { font-weight: 500; }
+.cr-dir-row.viewed .cr-name { opacity: .55; }
+.cr-tree-chev { transition: transform .12s ease; }
+.cr-tree .cr-name { align-items: center; }
+.cr-tree .cr-base { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .cr-name { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; white-space: nowrap; }
 .cr-base { flex: none; }
 .cr-dir { color: var(--muted); overflow: hidden; text-overflow: ellipsis; font-size: 11px; direction: rtl; text-align: left; }
@@ -2477,7 +2518,7 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .cr-files { padding: 12px 16px 16px; display: flex; flex-direction: column; gap: 12px; min-width: 0; }
 .cr-file { border: 1px solid var(--line); border-radius: 8px; background: var(--card); overflow: clip; scroll-margin-top: 56px; }
 .cr-file-head { display: flex; align-items: center; gap: 8px; padding: 6px 10px 6px 6px; background: var(--surface-2); border-bottom: 1px solid var(--line); position: sticky; top: 45px; z-index: 2; }
-.cr-file:not(:has(.cr-diff-wrap, .cr-nodiff)) .cr-file-head { border-bottom: 0; }
+.cr-file.bare .cr-file-head { border-bottom: 0; }
 .cr-fold { border: 0; background: transparent; color: var(--muted); width: 22px; height: 22px; display: grid; place-items: center; border-radius: 4px; cursor: pointer; }
 .cr-fold:hover { background: var(--hover-2); color: var(--text); }
 .cr-fold svg { transition: transform .12s; }
@@ -2515,6 +2556,11 @@ button.prop:disabled:hover { background: var(--tag-bg); color: var(--tag); }
 .cr-review textarea:focus { outline: none; border-color: var(--accent-line); box-shadow: 0 0 0 3px var(--accent-glow); }
 .cr-review-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .cr-review-row .note { font-size: 12px; }
+/* A file's "Comment" (on the whole file), and those comments, under the file's header. */
+.cr-file-comment { display: inline-flex; align-items: center; gap: 4px; border: 1px solid transparent; background: transparent; color: var(--muted); font-size: 12px; padding: 2px 6px; border-radius: 6px; cursor: pointer; }
+.cr-file-comment:hover:not(:disabled) { color: var(--text); border-color: var(--line); background: var(--surface); }
+.cr-file-comment.on { color: var(--accent); }
+.cr-file-notes { padding: 8px 10px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .cr-link { border: 0; background: transparent; color: var(--muted); font-size: 12px; padding: 0; cursor: pointer; text-decoration: underline; text-underline-offset: 2px; }
 .cr-link:hover { color: var(--link-hover); }
 

@@ -37,7 +37,7 @@ export async function refreshPrs(urls: string[], force = false, live = false): P
   notify()
   try {
     const r = await window.nightShift.getPrStatuses(urls, force, live)
-    const fresh = Object.fromEntries(Object.entries(r.statuses).filter(([u, s]) => !keepLocal(u, s)))
+    const fresh = Object.fromEntries(Object.entries(r.statuses).filter(([u, s]) => !keepLocal(u, s)).map(([u, s]) => [u, settle(u, s)]))
     statuses = { ...statuses, ...fresh }
     error = r.error ?? null
   } catch (err) {
@@ -62,9 +62,9 @@ export function usePrPolling(issues: LinearIssue[]): void {
     const t = setInterval(() => {
       if (document.hasFocus() || Date.now() - lastBoardPoll >= AWAY_POLL_MS - 1_000) poll()
     }, POLL_MS)
-    // While GitHub is still working out whether a PR can merge ("unknown"), look again sooner.
+    // While GitHub is still working out whether a PR can merge, look again sooner.
     const soon = setInterval(() => {
-      const unsure = urls.filter((u) => statuses[u]?.state === 'open' && statuses[u]?.merge === 'unknown')
+      const unsure = urls.filter((u) => statuses[u]?.state === 'open' && (statuses[u]?.merge === 'unknown' || statuses[u]?.rechecking))
       if (unsure.length && !loading) void refreshPrs(unsure, true)
     }, 10_000)
     // Back after a while away: catch up now rather than at the next tick.
@@ -117,6 +117,32 @@ function keepLocal(url: string, incoming: PrStatus): boolean {
 
 export const isMerging = (url: string): boolean => merging.has(url)
 
+// After another PR merges, GitHub can keep giving its old answer for a few seconds before it says
+// "unknown" and then the new one. Until then a PR isn't shown as ready to merge on GitHub's word.
+const recheckUntil = new Map<string, number>()
+const RECHECK_MS = 20_000
+
+// An answer from GitHub, made safe to show: "unknown" keeps the last real answer (merging some other
+// PR won't fix this one's conflicts) and is marked as rechecking, never shown as ready to merge.
+export function settle(url: string, incoming: PrStatus, prev = statuses[url], now = Date.now()): PrStatus {
+  if (incoming.state === 'merged' || incoming.state === 'closed') return incoming
+  if (incoming.merge === 'unknown') return { ...incoming, merge: prev && prev.merge !== 'unknown' ? prev.merge : 'unknown', rechecking: true }
+  // Conflicts are a real answer even mid-recheck; anything better might still be the old one.
+  if ((recheckUntil.get(url) ?? 0) > now && incoming.merge !== 'conflicts') return { ...incoming, rechecking: true }
+  return incoming
+}
+
+// The base branch moved: every other open PR's merge answer is now in doubt until GitHub rechecks it.
+function startRecheck(urls: string[]): void {
+  const until = Date.now() + RECHECK_MS
+  for (const u of urls) {
+    recheckUntil.set(u, until)
+    const s = statuses[u]
+    if (s && (s.state === 'open' || s.state === 'draft')) statuses = { ...statuses, [u]: { ...s, rechecking: true } }
+  }
+  notify()
+}
+
 // Shows the PR as merged straight away and merges it on GitHub. If GitHub says no, the PR goes back
 // to how it was and the reason comes back to show.
 export async function mergePullRequest(url: string): Promise<string | null> {
@@ -145,6 +171,7 @@ export async function mergePullRequest(url: string): Promise<string | null> {
   // Merging moves the base branch, so other PRs may now conflict. GitHub works that out in the
   // background (reporting "unknown" for a few seconds), so check them all now and twice more.
   const others = (): string[] => boardUrls.filter((u) => u !== url)
+  startRecheck(others())
   void refreshPrs(others(), true)
   for (const ms of [8_000, 25_000]) setTimeout(() => void refreshPrs(others(), true), ms)
   return null
@@ -162,6 +189,9 @@ export async function stopPrChecks(url: string): Promise<{ ok: boolean; text: st
   return { ok: true, text: parts.join(' ') }
 }
 
+// Shown beside a status that may be out of date while GitHub rechecks it.
+export const RECHECK_HINT = 'GitHub is rechecking whether this can merge (the base branch just moved). Showing its last answer until then.'
+
 // One short phrase for what's holding a PR up, or null when it's good to go (or merged/closed).
 export function prProblem(s: PrStatus): { text: string; tone: 'bad' | 'wait' } | null {
   if (s.state === 'merged' || s.state === 'closed') return null
@@ -171,6 +201,8 @@ export function prProblem(s: PrStatus): { text: string; tone: 'bad' | 'wait' } |
     return { text: `${n} ${n === 1 ? 'check' : 'checks'} failed`, tone: 'bad' }
   }
   if (s.review === 'changes_requested') return { text: 'Changes requested', tone: 'bad' }
+  // Not yet known whether it can merge: never "ready" until GitHub says so again.
+  if (s.merge === 'unknown' || (s.rechecking && (s.merge === 'clean' || s.merge === 'unstable'))) return { text: 'Checking merge', tone: 'wait' }
   if (s.checks.state === 'pending') return { text: 'Checks running', tone: 'wait' }
   if (s.merge === 'behind') return { text: 'Behind base branch', tone: 'wait' }
   if (s.state === 'draft') return { text: 'Draft', tone: 'wait' }
@@ -179,4 +211,5 @@ export function prProblem(s: PrStatus): { text: string; tone: 'bad' | 'wait' } |
   return null
 }
 
-export const canMerge = (s: PrStatus): boolean => s.state === 'open' && (s.merge === 'clean' || s.merge === 'unstable' || s.merge === 'behind')
+// Rechecking: a stale "clean" isn't enough to offer the merge.
+export const canMerge = (s: PrStatus): boolean => s.state === 'open' && !s.rechecking && (s.merge === 'clean' || s.merge === 'unstable' || s.merge === 'behind')

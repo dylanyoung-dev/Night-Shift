@@ -2,7 +2,8 @@
 // beside each one carries the name.
 
 export const ICON = {
-  home: 'M3 10.5 12 3l9 7.5V20a1 1 0 0 1-1 1h-5v-6h-6v6H4a1 1 0 0 1-1-1z',
+  // A speech bubble with two lines of text: chatting with an agent about a project.
+  chat: 'M4 5h16a1 1 0 0 1 1 1v10a1 1 0 0 1-1 1h-9l-5 4v-4H4a1 1 0 0 1-1-1V6a1 1 0 0 1 1-1zM7.5 9.5h9M7.5 13h6',
   board: 'M3 3h7v18H3zM14 3h7v10h-7z',
   agents: 'M12 2a4 4 0 1 1 0 8 4 4 0 0 1 0-8zM4 21a8 8 0 0 1 16 0',
   auto: 'M13 2 4 14h7l-1 8 9-12h-7z',

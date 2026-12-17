@@ -66,8 +66,44 @@ export function dayPoints(stats: TicketStats): Point[] {
   return stats.daily.map((d) => ({ ...d, key: d.date, label: dayLabel(d.date, { month: 'short', day: 'numeric' }), long: dayLabel(d.date, { weekday: 'short', month: 'short', day: 'numeric' }) }))
 }
 
+// The chart points for one week each (weeks start Monday).
+export function weekPoints(stats: TicketStats): Point[] {
+  return stats.weekly.map((w) => ({ ...w, key: w.start, label: dayLabel(w.start, { month: 'short', day: 'numeric' }), long: `Week of ${dayLabel(w.start, { month: 'short', day: 'numeric' })}` }))
+}
+
+const localDay = (t: number): string => {
+  const d = new Date(t)
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`
+}
+
+// Where this week's tickets are heading: done so far, plus the average day of the last 30 finished
+// days for the time left until Monday (the rest of today counts as part of a day). Stats from an
+// older main process have no 30-day average, so they fall back to the range's finished days.
+// Null when the last week in the stats isn't this one.
+export function weekProjection(stats: TicketStats, now = Date.now()): { soFar: number; perDay: number; daysLeft: number; projected: number } | null {
+  const cur = stats.weekly[stats.weekly.length - 1]
+  if (!cur) return null
+  const end = new Date(`${cur.start}T00:00:00`)
+  end.setDate(end.getDate() + 7)
+  if (end.getTime() <= now || new Date(`${cur.start}T00:00:00`).getTime() > now) return null
+  const today = localDay(now)
+  const done = stats.daily.filter((d) => d.date < today)
+  const perDay = stats.perDay ?? (done.length ? done.reduce((s, d) => s + d.count, 0) / done.length : 0)
+  const daysLeft = (end.getTime() - now) / 86_400_000
+  return { soFar: cur.count, perDay, daysLeft, projected: cur.count + perDay * daysLeft }
+}
+
+// Where today's tickets are heading: done so far, plus the 30-day average for the rest of the day.
+// Undefined for stats from an older main process, which leaves the chart to its own guess.
+export function todayProjection(stats: TicketStats, now = Date.now()): number | undefined {
+  const today = stats.daily[stats.daily.length - 1]
+  if (stats.perDay === undefined || !today || today.date !== localDay(now)) return undefined
+  return today.count + (1 - elapsedOf(today.date, 1, now)) * stats.perDay
+}
+
 // One 2px line with a dot per day or week. An average leaves a gap where no tickets had agent runs.
-export function LineChart({ points, m, unit }: { points: Point[]; m: Measure; unit: 'day' | 'week' }): JSX.Element {
+// `projected` replaces the chart's own guess for the unfinished last point.
+export function LineChart({ points, m, unit, projected: given }: { points: Point[]; m: Measure; unit: 'day' | 'week'; projected?: number | null }): JSX.Element {
   const wrapRef = useRef<HTMLDivElement>(null)
   const gid = useId().replace(/:/g, '')
   const [width, setWidth] = useState(800)
@@ -92,7 +128,7 @@ export function LineChart({ points, m, unit }: { points: Point[]; m: Measure; un
   const last = points.length - 1
   const current = last >= 1 ? points[last] : null
   const recent = vals.slice(Math.max(0, last - (unit === 'week' ? 4 : 7)), last).filter((v): v is number => v !== null)
-  const projected = !current ? null : isAverage(m) ? vals[last] : projectCurrent(vals[last] ?? 0, elapsedOf(current.key, unit === 'week' ? 7 : 1), recent)
+  const projected = !current ? null : isAverage(m) ? vals[last] : given != null ? given : projectCurrent(vals[last] ?? 0, elapsedOf(current.key, unit === 'week' ? 7 : 1), recent)
   const top = Math.max(0, projected ?? 0, ...vals.map((v) => v ?? 0))
   const max = isAverage(m) ? niceMax(Math.max(top, m === 'tokens' ? 1000 : 1)) : Math.max(4, niceMax(Math.max(top, 1)))
   const step = points.length > 1 ? plotW / (points.length - 1) : 0
@@ -214,6 +250,46 @@ export function LineChart({ points, m, unit }: { points: Point[]; m: Measure; un
           )}
         </div>
       )}
+    </div>
+  )
+}
+
+// Tickets done each week, newest first. This week shows what's done so far and where it's heading.
+export function WeekTable({ stats }: { stats: TicketStats }): JSX.Element {
+  const proj = weekProjection(stats)
+  const rows = [...stats.weekly].reverse()
+  return (
+    <div className="usage-table-wrap">
+      <table className="usage-table">
+        <thead>
+          <tr>
+            <th>Week of</th>
+            <th>Tickets done</th>
+            <th>Projected</th>
+            <th>Points</th>
+            <th>With agents</th>
+            <th>Tokens per ticket</th>
+          </tr>
+        </thead>
+        <tbody>
+          {rows.map((w, i) => {
+            const current = i === 0 && proj !== null
+            return (
+              <tr key={w.start} className={current ? 'current' : undefined}>
+                <td>
+                  {dayLabel(w.start, { month: 'short', day: 'numeric' })}
+                  {current && <span className="note"> · this week</span>}
+                </td>
+                <td>{current ? `${w.count} so far` : w.count}</td>
+                <td title={current ? `${w.count} so far + ${one(proj.perDay)} a day × ${one(proj.daysLeft)} days left` : undefined}>{current ? `~${Math.round(proj.projected)}` : '–'}</td>
+                <td>{w.points || '–'}</td>
+                <td>{w.agented || '–'}</td>
+                <td>{w.agented ? fmt(w.tokens / w.agented) : '–'}</td>
+              </tr>
+            )
+          })}
+        </tbody>
+      </table>
     </div>
   )
 }

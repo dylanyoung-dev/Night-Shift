@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
-import type { IssueComment, IssueDetail, LinearIssue } from '../../../shared/types'
+import type { IssueComment, IssueDetail, IssueRelation, LinearIssue, Run } from '../../../shared/types'
 import { cachedIssueDetail, useIssueDetail } from '../issueDetailCache'
-import { runColor, runLabel } from '../util'
+import { duration, runColor, runLabel } from '../util'
 import { Icon } from './Icons'
 import { Avatar, DocIcon, MilestoneIcon, PRIORITY_LABEL, PriorityIcon, StatusIcon } from './LinearIcons'
 import Markdown from './Markdown'
@@ -20,6 +20,7 @@ interface Props extends RunDetailsProps {
   tabRequest: { tab: PanelTab; at: number } | null // set from the card menu ("Glimpse in Linear", "View spec")
   onOpenLinear(url: string): void
   onShowIssue?(identifier: string): boolean // select another ticket on the board; false when it isn't there
+  latestRun?: Map<string, Run> // the newest run on each ticket, for the linked tickets
   onClose(): void
 }
 
@@ -349,7 +350,7 @@ export default function TicketPanel(props: Props): JSX.Element {
 
       {reviewing && issue && (
         <div className="glimpse-body cr-panel" role="tabpanel">
-          <CodeReview prs={openPrs} onOpen={onOpenLinear} />
+          <CodeReview prs={openPrs} onOpen={onOpenLinear} actions={props.sets} onRun={(name) => props.onStart(issue.id, name)} />
         </div>
       )}
 
@@ -388,7 +389,7 @@ export default function TicketPanel(props: Props): JSX.Element {
             </div>
           )}
           {dropHover && <div className="te-drop">Drop to add to {tab === 'ticket' ? issue.identifier : (doc?.title ?? 'the document')}</div>}
-          {d && !editing && tab === 'ticket' && <TicketDetails d={d} onOpen={onOpenLinear} onShow={props.onShowIssue} onOpenDoc={setTab} />}
+          {d && !editing && tab === 'ticket' && <TicketDetails d={d} onOpen={onOpenLinear} onShow={props.onShowIssue} onOpenDoc={setTab} latestRun={props.latestRun} onOpenLog={props.onOpenLog} />}
           {d && !editing && tab !== 'ticket' && (
             <article className="glimpse-doc">
               {doc ? (
@@ -411,11 +412,80 @@ export default function TicketPanel(props: Props): JSX.Element {
   )
 }
 
-function TicketDetails({ d, onOpen, onShow, onOpenDoc }: { d: IssueDetail; onOpen(url: string): void; onShow?(identifier: string): boolean; onOpenDoc(id: string): void }): JSX.Element {
+const LINK_LABEL: Record<IssueRelation['kind'], string> = {
+  parent: 'Parent',
+  child: 'Sub-issue',
+  'blocked-by': 'Blocked by',
+  blocks: 'Blocks',
+  duplicates: 'Duplicate of',
+  'duplicated-by': 'Duplicated by',
+  related: 'Related'
+}
+// "5m ago", "3h ago", "2d ago"
+function ago(t: number): string {
+  const m = Math.max(0, Math.round((Date.now() - t) / 60000))
+  if (m < 1) return 'just now'
+  if (m < 60) return `${m}m ago`
+  const h = Math.round(m / 60)
+  return h < 24 ? `${h}h ago` : `${Math.round(h / 24)}d ago`
+}
+
+// The newest Night Shift run on a linked ticket, under its row: action, status, when and how long.
+// Opens the run's log.
+function LinkRun({ run, onOpenLog }: { run: Run; onOpenLog?(runId: string): void }): JSX.Element {
+  const live = run.status === 'running' || run.status === 'queued'
+  const when = run.endedAt ?? run.startedAt ?? run.createdAt
+  const took = run.startedAt ? duration(run.startedAt, run.endedAt) : ''
+  // "Build · Running · for 4m 2s" while it goes; "Build · Failed · 3h ago · took 12m 5s" after.
+  const text = [run.stepsName, runLabel[run.status], live ? (took ? `for ${took}` : '') : ago(when), !live && took ? `took ${took}` : ''].filter(Boolean).join(' · ')
+  return (
+    <button type="button" className="glimpse-link-run" onClick={() => onOpenLog?.(run.id)} disabled={!onOpenLog} title={`Latest run: ${text}. Open its log.`}>
+      <span className="dot" style={{ background: runColor[run.status] }} aria-hidden="true" />
+      <span className="t">{text}</span>
+    </button>
+  )
+}
+
+const isDone = (r: IssueRelation): boolean => r.issue.state.type === 'completed' || r.issue.state.type === 'canceled'
+
+function TicketDetails({
+  d,
+  onOpen,
+  onShow,
+  onOpenDoc,
+  latestRun,
+  onOpenLog
+}: {
+  d: IssueDetail
+  onOpen(url: string): void
+  onShow?(identifier: string): boolean
+  onOpenDoc(id: string): void
+  latestRun?: Map<string, Run>
+  onOpenLog?(runId: string): void
+}): JSX.Element {
   const openUrl = (url: string) => () => onOpen(url)
   // A ticket on the board opens here; only one that isn't (done, hidden, filtered out) opens in Linear.
   const showTicket = (identifier: string, url: string) => () => onShow?.(identifier) || onOpen(url)
   const docs = d.documents ?? []
+  // Linked tickets by kind, blockers first. Details from a main process older than this panel have
+  // no links, so they're asked for on their own (the call behind a card's Relations list).
+  const [extra, setExtra] = useState<IssueRelation[] | null>(null)
+  useEffect(() => {
+    setExtra(null)
+    if (d.links || !window.nightShift.getIssueRelations) return
+    let live = true
+    void window.nightShift.getIssueRelations(d.id).then((r) => live && !('error' in r) && setExtra(r.filter((x) => x.kind !== 'child')))
+    return () => {
+      live = false
+    }
+  }, [d.id, d.links])
+  const ORDER: IssueRelation['kind'][] = ['parent', 'blocked-by', 'blocks', 'duplicates', 'duplicated-by', 'related']
+  const groups: [IssueRelation['kind'], IssueRelation[]][] = []
+  for (const r of [...(d.links ?? extra ?? [])].sort((a, b) => ORDER.indexOf(a.kind) - ORDER.indexOf(b.kind))) {
+    const g = groups.find(([k]) => k === r.kind)
+    if (g) g[1].push(r)
+    else groups.push([r.kind, [r]])
+  }
   const roots = d.comments.filter((c) => !c.parentId || !d.comments.some((p) => p.id === c.parentId))
   const replies = (id: string): IssueComment[] => d.comments.filter((c) => c.parentId === id)
   return (
@@ -439,6 +509,36 @@ function TicketDetails({ d, onOpen, onShow, onOpenDoc }: { d: IssueDetail; onOpe
                 </li>
               ))}
             </ul>
+          </section>
+        )}
+
+        {groups.length > 0 && (
+          <section className="glimpse-section">
+            <h3>Linked tickets</h3>
+            {groups.map(([kind, items]) => (
+              <div key={kind} className={`glimpse-links${kind === 'blocked-by' && items.some((r) => !isDone(r)) ? ' blocking' : ''}`}>
+                <div className="glimpse-links-kind">
+                  {LINK_LABEL[kind]}
+                  {kind === 'blocked-by' && <span className="note"> · {items.filter((r) => !isDone(r)).length ? `${items.filter((r) => !isDone(r)).length} open` : 'all done'}</span>}
+                </div>
+                <ul className="glimpse-list">
+                  {items.map((r) => {
+                    const lr = latestRun?.get(r.issue.id)
+                    return (
+                      <li key={r.issue.id}>
+                        <button type="button" className={isDone(r) ? 'done' : undefined} onClick={showTicket(r.issue.identifier, r.issue.url)} title={`${r.issue.identifier} ${r.issue.title} (${r.issue.state.name})`}>
+                          <StatusIcon state={stateOf(r.issue.state)} />
+                          <span className="mono">{r.issue.identifier}</span>
+                          <span className="t">{r.issue.title}</span>
+                          <span className="note">{r.issue.state.name}</span>
+                        </button>
+                        {lr && <LinkRun run={lr} onOpenLog={onOpenLog} />}
+                      </li>
+                    )
+                  })}
+                </ul>
+              </div>
+            ))}
           </section>
         )}
 

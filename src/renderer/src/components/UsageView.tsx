@@ -1,5 +1,10 @@
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from 'react'
-import { dayPoints, duration, LineChart, measure, one, TicketTable, useTicketStats } from './TicketStatsSection'
+import { dayPoints, duration, LineChart, measure, one, TicketTable, todayProjection, useTicketStats, weekPoints, weekProjection, WeekTable } from './TicketStatsSection'
+
+// Claude Code use on this machine that Night Shift didn't start (terminal, IDE, Claude Desktop's Code tab).
+export const OTHER_SESSIONS = 'Other Claude Code sessions'
+export const OTHER_SESSIONS_HINT =
+  'Your own Claude Code sessions on this machine that Night Shift didn’t start: the terminal, your IDE, Claude Desktop’s Code tab. Claude chats and other machines aren’t in these logs.'
 import { ComboChart, Sparkline, TicketHeatmap, type ComboDay } from './UsageCharts'
 import { Icon } from './Icons'
 import { elapsedOf, niceMax, projectCurrent, smoothBand, smoothLine, trendOf, type Pt } from './chartCurve'
@@ -285,6 +290,9 @@ function peakOf<T extends { date: string }>(rows: T[], v: (r: T) => number): T |
 function Overview({ report, stats, days }: { report: UsageReport; stats: TicketStats | null; days: number }): JSX.Element {
   const [tab, setTab] = useState<Tab>('mix')
   const [asTable, setAsTable] = useState(false)
+  const [perWeek, setPerWeek] = useState(false) // Tickets done: by week instead of by day
+  const weekly = tab === 'tickets' && perWeek
+  const proj = stats ? weekProjection(stats) : null
   const byDate = new Map(stats?.daily.map((d) => [d.date, d]) ?? [])
   const combo: ComboDay[] = report.daily.map((d) => ({ date: d.date, tickets: stats ? byDate.get(d.date)?.count ?? 0 : null, you: Math.max(0, total(d) - d.nightShift), ns: d.nightShift }))
 
@@ -313,7 +321,11 @@ function Overview({ report, stats, days }: { report: UsageReport; stats: TicketS
       ...ticketKpis,
       ...(stats
         ? [
-            { label: 'This week', value: String(stats.thisWeek), sub: `since Monday · last week ${stats.lastWeek}` },
+            {
+              label: 'This week',
+              value: String(stats.thisWeek),
+              sub: proj ? `heading for ~${Math.round(proj.projected)} · last week ${stats.lastWeek}` : `since Monday · last week ${stats.lastWeek}`
+            },
             { label: 'Done with agents', value: stats.tickets.length ? `${Math.round((stats.withAgents / stats.tickets.length) * 100)}%` : '–', sub: `${stats.withAgents} of ${stats.tickets.length} had a Night Shift run` }
           ]
         : [])
@@ -355,9 +367,9 @@ function Overview({ report, stats, days }: { report: UsageReport; stats: TicketS
           )}
           {(tab === 'mix' || tab === 'tokens') && (
             <>
-              <span>
+              <span title={OTHER_SESSIONS_HINT}>
                 <i className="line-key s1" />
-                Your sessions
+                {OTHER_SESSIONS}
               </span>
               <span>
                 <i className="line-key s2" />
@@ -365,30 +377,53 @@ function Overview({ report, stats, days }: { report: UsageReport; stats: TicketS
               </span>
             </>
           )}
-          <span title="Today so far, plus a usual day's worth for the hours left (the average of the last 7 days)">
-            <i className="proj-key" />
-            Today, projected
-          </span>
+          {weekly ? (
+            <span title={proj ? `${proj.soFar} so far, plus ${one(proj.perDay)} a day (the last 30 days' average) for the ${one(proj.daysLeft)} days left` : undefined}>
+              <i className="proj-key" />
+              This week, projected
+            </span>
+          ) : (
+            <span title="Today so far, plus a usual day's worth for the hours left: the last 30 days' average for tickets, the last 7 days for tokens">
+              <i className="proj-key" />
+              Today, projected
+            </span>
+          )}
         </div>
+        {tab === 'tickets' && (
+          <div className="u-seg small" role="group" aria-label="Tickets done per">
+            <button type="button" aria-pressed={!perWeek} onClick={() => setPerWeek(false)}>
+              Days
+            </button>
+            <button type="button" aria-pressed={perWeek} onClick={() => setPerWeek(true)}>
+              Weeks
+            </button>
+          </div>
+        )}
         <button className="u-link" type="button" aria-pressed={asTable} onClick={() => setAsTable((v) => !v)}>
-          {asTable ? 'Show chart' : ticketTab ? 'Show tickets' : 'Show table'}
+          {asTable ? 'Show chart' : weekly ? 'Show table' : ticketTab ? 'Show tickets' : 'Show table'}
         </button>
       </div>
       {kpis.length > 0 && <Kpis items={kpis} />}
       {ticketTab && !stats ? (
         <div className="note">Loading completed tickets…</div>
       ) : asTable ? (
-        ticketTab ? (
+        weekly ? (
+          <WeekTable stats={stats!} />
+        ) : ticketTab ? (
           <TicketTable stats={stats!} />
         ) : (
           <DayTable days={report.daily} />
         )
       ) : tab === 'mix' ? (
-        <ComboChart days={combo} tokens={fmt} />
+        <ComboChart days={combo} tokens={fmt} ticketsPerDay={stats?.perDay} />
       ) : tab === 'tokens' ? (
         <DayChart days={report.daily} metric="all" />
       ) : (
-        <LineChart points={dayPoints(stats!)} m={tab === 'tickets' ? 'count' : 'tokens'} unit="day" />
+        weekly ? (
+          <LineChart points={weekPoints(stats!)} m="count" unit="week" projected={proj?.projected} />
+        ) : (
+          <LineChart points={dayPoints(stats!)} m={tab === 'tickets' ? 'count' : 'tokens'} unit="day" projected={tab === 'tickets' ? todayProjection(stats!) : undefined} />
+        )
       )}
     </section>
   )
@@ -463,9 +498,9 @@ function PlanCard({ limits, report, error }: { limits: PlanLimits | null; report
                 <i style={{ background: 'var(--cat-2)' }} />
                 Night Shift {Math.round(nsShare * 100)}%
               </span>
-              <span>
+              <span title={OTHER_SESSIONS_HINT}>
                 <i style={{ background: 'var(--cat-1)' }} />
-                Your sessions {100 - Math.round(nsShare * 100)}%
+                {OTHER_SESSIONS} {100 - Math.round(nsShare * 100)}%
               </span>
             </>
           ) : (

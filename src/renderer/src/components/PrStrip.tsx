@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react'
 import type { LinearPullRequest } from '../../../shared/types'
-import { canMerge, isMerging, mergePullRequest, prProblem, stopPrChecks, usePrStatus, usePrWatch } from '../prStatus'
-import { ChecksIcon } from './PrChip'
+import { canMerge, isMerging, mergePullRequest, prProblem, RECHECK_HINT, stopPrChecks, usePrStatus, usePrWatch } from '../prStatus'
+import { ChecksIcon, isRechecking, RecheckIcon } from './PrChip'
 import { PullRequestIcon } from './LinearIcons'
 
 // The ticket panel's pull requests: one card each with live status and a checks summary. The card opens to
@@ -101,7 +101,10 @@ function PrRow({ pr, openUrl }: { pr: LinearPullRequest; openUrl(url: string): v
         ) : status?.state === 'closed' ? (
           <span className="pr-state">Closed</span>
         ) : problem ? (
-          <span className={`pr-state ${problem.tone}`}>{problem.text}</span>
+          <span className={`pr-state ${problem.tone}`} title={isRechecking(status) ? RECHECK_HINT : undefined}>
+            {problem.text}
+            {isRechecking(status) && <RecheckIcon />}
+          </span>
         ) : status ? (
           <span className="pr-state good">{status.autoMerge ? 'Auto-merge on' : 'Ready to merge'}</span>
         ) : null}

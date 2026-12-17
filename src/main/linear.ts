@@ -377,6 +377,8 @@ const PERSON = 'name displayName avatarUrl'
 export async function fetchIssueDetail(apiKey: string, issueId: string): Promise<IssueDetail> {
   type Person = { id?: string; name: string; displayName: string; avatarUrl: string | null } | null
   type St = { name: string; type: string; color: string }
+  type Ref = IssueRelation['issue']
+  const REF = 'id identifier title url state { name type color }'
   const { issue: n } = await gql<{
     issue: {
       id: string; identifier: string; title: string; url: string; description: string | null
@@ -386,8 +388,10 @@ export async function fetchIssueDetail(apiKey: string, issueId: string): Promise
       project: { name: string; color: string } | null
       projectMilestone: { name: string } | null
       cycle: { number: number; name: string | null } | null
-      parent: { identifier: string; title: string; url: string } | null
+      parent: Ref | null
       children: { nodes: { identifier: string; title: string; url: string; state: St }[] }
+      relations: { nodes: { type: string; relatedIssue: Ref | null }[] }
+      inverseRelations: { nodes: { type: string; issue: Ref | null }[] }
       attachments: { nodes: { title: string; subtitle: string | null; url: string }[] }
       comments: { nodes: { id: string; body: string; createdAt: string; user: Person; botActor: { name: string | null } | null; parent: { id: string } | null }[] }
     }
@@ -400,8 +404,10 @@ export async function fetchIssueDetail(apiKey: string, issueId: string): Promise
         assignee { id ${PERSON} } creator { id ${PERSON} }
         labels(first: 20) { nodes { id name color } }
         project { name color } projectMilestone { name } cycle { number name }
-        parent { identifier title url }
+        parent { ${REF} }
         children(first: 50) { nodes { identifier title url state { name type color } } }
+        relations(first: 20) { nodes { type relatedIssue { ${REF} } } }
+        inverseRelations(first: 20) { nodes { type issue { ${REF} } } }
         attachments(first: 20) { nodes { title subtitle url } }
         comments(first: 100) { nodes { id body createdAt user { id ${PERSON} } botActor { name } parent { id } } }
       }
@@ -450,8 +456,9 @@ export async function fetchIssueDetail(apiKey: string, issueId: string): Promise
     project: n.project,
     milestone: n.projectMilestone,
     cycle: n.cycle,
-    parent: n.parent,
+    parent: n.parent && { identifier: n.parent.identifier, title: n.parent.title, url: n.parent.url },
     children: n.children.nodes,
+    links: linksOf(n.parent, n.relations.nodes, n.inverseRelations.nodes),
     attachments: n.attachments.nodes,
     comments: n.comments.nodes
       .map((c) => ({
@@ -492,14 +499,30 @@ export async function fetchIssueRelations(apiKey: string, issueId: string): Prom
     }`,
     { id: issueId }
   )
+  return [
+    ...(n.parent ? [{ kind: 'parent' as const, issue: n.parent }] : []),
+    ...n.children.nodes.map((c) => ({ kind: 'child' as const, issue: c })),
+    ...linksOf(null, n.relations.nodes, n.inverseRelations.nodes, true)
+  ]
+}
+
+// The parent and the linked tickets, in the order the lists show them. relations point from this
+// ticket (it blocks X); inverseRelations point to it (X blocks it).
+export function linksOf(
+  parent: IssueRelation['issue'] | null,
+  relations: { type: string; relatedIssue: IssueRelation['issue'] | null }[],
+  inverse: { type: string; issue: IssueRelation['issue'] | null }[],
+  keepOrder = false
+): IssueRelation[] {
   const OUT: Record<string, IssueRelation['kind']> = { blocks: 'blocks', duplicate: 'duplicates', related: 'related' }
   const IN: Record<string, IssueRelation['kind']> = { blocks: 'blocked-by', duplicate: 'duplicated-by', related: 'related' }
   const out: IssueRelation[] = []
-  if (n.parent) out.push({ kind: 'parent', issue: n.parent })
-  for (const c of n.children.nodes) out.push({ kind: 'child', issue: c })
-  for (const r of n.inverseRelations.nodes) if (IN[r.type] && r.issue) out.push({ kind: IN[r.type], issue: r.issue })
-  for (const r of n.relations.nodes) if (OUT[r.type] && r.relatedIssue) out.push({ kind: OUT[r.type], issue: r.relatedIssue })
-  return out
+  if (parent) out.push({ kind: 'parent', issue: parent })
+  for (const r of inverse) if (IN[r.type] && r.issue) out.push({ kind: IN[r.type], issue: r.issue })
+  for (const r of relations) if (OUT[r.type] && r.relatedIssue) out.push({ kind: OUT[r.type], issue: r.relatedIssue })
+  if (keepOrder) return out
+  const order: IssueRelation['kind'][] = ['parent', 'blocked-by', 'blocks', 'duplicates', 'duplicated-by', 'related']
+  return out.sort((a, b) => order.indexOf(a.kind) - order.indexOf(b.kind))
 }
 
 // Images pasted into Linear live on uploads.linear.app and need the API key to load.

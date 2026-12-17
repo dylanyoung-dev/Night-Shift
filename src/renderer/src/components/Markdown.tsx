@@ -1,4 +1,5 @@
 import { useEffect, useState, type ReactNode } from 'react'
+import JsonView, { jsonAt, parseJson } from './JsonView'
 
 // Renders the markdown Linear stores (descriptions, comments) as React elements. No raw HTML
 // is ever injected; links open in the browser and Linear-hosted images load through the API key.
@@ -142,11 +143,26 @@ export default function Markdown({ text }: { text: string }): JSX.Element {
       i++
       while (i < lines.length && !lines[i].trim().startsWith(fence[1])) code.push(lines[i++])
       i++
+      // A code block of JSON (```json or plain) shows as labelled fields.
+      const lang = line.trim().slice(3).trim().toLowerCase()
+      const json = !lang || lang === 'json' ? parseJson(code.join('\n').trim()) : undefined
       blocks.push(
-        <pre key={`c${blocks.length}`} className="md-code">
-          <code>{code.join('\n')}</code>
-        </pre>
+        json !== undefined ? (
+          <JsonView key={`c${blocks.length}`} value={json} raw={code.join('\n')} />
+        ) : (
+          <pre key={`c${blocks.length}`} className="md-code">
+            <code>{code.join('\n')}</code>
+          </pre>
+        )
       )
+      continue
+    }
+    // JSON written straight into the text (an agent's status line): labelled fields too.
+    const loose = jsonAt(lines, i)
+    if (loose) {
+      flush()
+      blocks.push(<JsonView key={`j${blocks.length}`} value={loose.value} raw={loose.raw} />)
+      i += loose.used
       continue
     }
     if (!line.trim()) {

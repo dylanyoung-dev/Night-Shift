@@ -17,6 +17,8 @@ const mondayOf = (t: number): number => {
   return midnight(d.getTime() - ((d.getDay() + 6) % 7) * DAY + 3600_000)
 }
 
+const AVG_DAYS = 30
+
 // Tickets the team completed in Linear, joined with Night Shift's runs on them and the tokens
 // those runs' Claude sessions used. Runs on a ticket before it was completed count toward it.
 export async function getTicketStats(
@@ -30,7 +32,9 @@ export async function getTicketStats(
   const thisMonday = mondayOf(now)
   const weeksStart = mondayOf(thisMonday - (weekCount - 1) * 7 * DAY + 3600_000)
   const lastMonday = mondayOf(thisMonday - 3 * DAY)
-  const since = Math.min(rangeStart, weeksStart, lastMonday)
+  // The 30 finished days before today, for the average day used in projections, whatever the range.
+  const avgStart = midnight(today - AVG_DAYS * DAY + 3600_000)
+  const since = Math.min(rangeStart, weeksStart, lastMonday, avgStart)
 
   const empty: TicketStats = {
     generatedAt: now,
@@ -38,6 +42,7 @@ export async function getTicketStats(
     today: 0,
     thisWeek: 0,
     lastWeek: 0,
+    perDay: 0,
     daily: [],
     weekly: [],
     tickets: [],
@@ -115,7 +120,9 @@ export async function getTicketStats(
 
   const stats = { ...empty }
   const inRange: TicketDone[] = []
+  let last30 = 0
   for (const t of tickets) {
+    if (t.completedAt >= avgStart && t.completedAt < today) last30++
     if (t.completedAt >= today) stats.today++
     if (t.completedAt >= thisMonday) stats.thisWeek++
     else if (t.completedAt >= lastMonday) stats.lastWeek++
@@ -137,6 +144,7 @@ export async function getTicketStats(
   const points = agented.reduce((s, t) => s + (t.estimate ?? 0), 0)
   return {
     ...stats,
+    perDay: last30 / AVG_DAYS,
     daily: [...daily.values()],
     weekly: weekly.map(({ t: _t, ...w }) => w),
     tickets: inRange,

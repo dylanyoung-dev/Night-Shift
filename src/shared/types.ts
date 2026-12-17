@@ -312,6 +312,27 @@ export interface PrFiles {
   changedFiles: number
   files: PrFile[]
   comments: PrLineComment[] // review comments already on the pull request
+  reviewNotes?: { author: string; body: string; createdAt: string }[] // reviews' overall comments (non-empty)
+  lastCommitAt?: string // when the branch's latest own commit (not a merge from the base) was made
+}
+
+// Review feedback still waiting for a fix: comments and overall review comments made since the branch's
+// latest own commit. A review fix ends by pushing one, which is what settles the comments before it.
+// Replies don't count (the agent answers threads with them).
+export function pendingFeedback(f: Pick<PrFiles, 'comments' | 'reviewNotes' | 'lastCommitAt'>): number {
+  const since = f.lastCommitAt ?? ''
+  const after = (t: string): boolean => !since || t > since
+  // The same text from the same person counts once (a comment posted twice is one thing to fix).
+  const seen = new Set<string>()
+  const once = (who: string, where: string, body: string): boolean => {
+    const k = `${who}\n${where}\n${body.trim()}`
+    if (seen.has(k)) return false
+    seen.add(k)
+    return true
+  }
+  const lines = f.comments.filter((c) => !c.replyTo && after(c.createdAt) && once(c.author, `${c.path}:${c.line ?? 'file'}`, c.body))
+  const notes = (f.reviewNotes ?? []).filter((r) => after(r.createdAt) && once(r.author, '', r.body))
+  return lines.length + notes.length
 }
 export type PrReviewEvent = 'APPROVE' | 'REQUEST_CHANGES' | 'COMMENT'
 // A comment on a line (or a range of lines) of a file's diff. LEFT is the old side (removed lines),
@@ -326,8 +347,9 @@ export interface PrLineComment {
   body: string
   createdAt: string
   replyTo?: number
+  onFile?: boolean // on the whole file, not a line (line is null then too, but it isn't outdated)
 }
-// A comment written here and sent with the review.
+// A comment written here and sent with the review. onFile: on the whole file (side and line unused, line 0).
 export interface PrDraftComment {
   path: string
   side: 'LEFT' | 'RIGHT'
@@ -335,6 +357,7 @@ export interface PrDraftComment {
   startSide?: 'LEFT' | 'RIGHT'
   startLine?: number
   body: string
+  onFile?: boolean
 }
 
 export interface PrStatus {
@@ -344,10 +367,14 @@ export interface PrStatus {
   // clean: ready to merge. conflicts: merge conflicts. behind: base branch has moved on (and the repo requires up to date).
   // blocked: branch protection (reviews or required checks). unstable: mergeable, but some checks failed. unknown: GitHub is still working it out.
   merge: 'clean' | 'conflicts' | 'behind' | 'blocked' | 'unstable' | 'unknown'
+  // Set by the app, not GitHub: GitHub is working out again whether this can merge (another PR just
+  // merged, or it says "unknown"). `merge` then holds the last answer it gave, which may be out of date.
+  rechecking?: boolean
   review: 'approved' | 'changes_requested' | 'review_required' | null
   checks: { state: 'none' | 'pending' | 'success' | 'failure'; items: PrCheck[] }
   autoMerge: boolean
   headRef: string
+  headSha?: string // the branch's latest commit, so views of its code know when to reload
   baseRef: string
   mergeMethod: 'squash' | 'merge' | 'rebase' // the first one the repo allows, in that order
 }
@@ -493,7 +520,7 @@ export interface Run {
   repo?: string // the checkout it works in, from the ticket's project when it started; missing = Settings' repo path
   base?: string // the base branch it started from, likewise
   global?: boolean // a global action: no ticket, runs from the base branch
-  chat?: boolean // a chat from Home (also global: no ticket); Claude works in the project's repo folder itself
+  chat?: boolean // a chat from the Chat page (also global: no ticket); Claude works in the project's repo folder itself
   projectId?: string | null // chat: the Night Shift project it's about; null = Settings' repo
   prompt?: string // chat: the first message, as typed
   identifier: string
@@ -736,6 +763,7 @@ export interface TicketStats {
   today: number // completed since midnight
   thisWeek: number // completed since Monday
   lastWeek: number // the whole week before
+  perDay?: number // tickets done per day over the 30 finished days before today, whatever the range
   daily: (TicketBucket & { date: string })[] // the chosen range, oldest first
   weekly: (TicketBucket & { start: string })[] // weeks starting Monday, oldest first
   tickets: TicketDone[] // the chosen range, newest first
@@ -788,6 +816,9 @@ export interface IssueDetail {
   cycle: { number: number; name: string | null } | null
   parent: { identifier: string; title: string; url: string } | null
   children: { identifier: string; title: string; url: string; state: { name: string; type: string; color: string } }[]
+  // Parent, blockers, blocked tickets, duplicates and related tickets (not sub-issues, which have their
+  // own list). Missing on details cached by an older version.
+  links?: IssueRelation[]
   attachments: { title: string; subtitle: string | null; url: string }[]
   comments: IssueComment[]
   documents: IssueDocument[] // Linear documents attached to the ticket, such as the Spec
@@ -834,7 +865,7 @@ export interface NightShiftApi {
   openStepsFile(): Promise<void>
   getRuns(): Promise<Run[]>
   startRun(issueId: string, setName?: string, prompt?: string): Promise<Run | { error: string }> // setName picks one of the state's sets; prompt is for Ask agent
-  startChat?(projectId: string | null, prompt: string): Promise<Run | { error: string }> // Home: ask Claude about a project's code
+  startChat?(projectId: string | null, prompt: string): Promise<Run | { error: string }> // Chat page: ask Claude about a project's code
   startGlobalRun?(name: string): Promise<Run | { error: string }> // a global action, from the base branch
   stopRun(runId: string): Promise<void>
   openLog(runId: string): Promise<void>
@@ -864,7 +895,7 @@ export interface NightShiftApi {
   mergePr?(url: string): Promise<{ ok: true } | { error: string }> // merge with the repo's method and delete the remote branch
   cancelPrChecks?(url: string): Promise<{ ok: true; cancelled: number; other: number } | { error: string }> // cancel the PR's running GitHub Actions runs
   getPrFiles?(url: string): Promise<PrFiles | { error: string }> // changed files and diffs, for the Code review tab
-  reviewPr?(url: string, event: PrReviewEvent, body: string, comments?: PrDraftComment[], commitId?: string): Promise<{ ok: true } | { error: string }> // approve, request changes or comment, with line comments
+  reviewPr?(url: string, event: PrReviewEvent, body: string, comments?: PrDraftComment[], commitId?: string): Promise<{ ok: true; posted?: number } | { error: string }> // approve, request changes or comment, with line and file comments; posted: how many of them went
   linearImage?(url: string): Promise<string | null> // data: URL for an image uploaded to Linear
   getUsage?(days: number, refresh?: boolean): Promise<UsageReport>
   getTicketStats?(days: number, refresh?: boolean): Promise<TicketStats> // refresh: rebuild now and wait

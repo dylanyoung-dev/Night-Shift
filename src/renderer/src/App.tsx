@@ -28,8 +28,8 @@ const api = window.nightShift
 const LIVE_LOG_CHARS = 400_000 // about the last few thousand lines; Open log shows all of it
 
 export default function App(): JSX.Element {
-  const [view, setView] = useState<View>('home')
-  const [chatId, setChatId] = useState<string | null>(null) // the chat open on Home
+  const [view, setView] = useState<View>('board')
+  const [chatId, setChatId] = useState<string | null>(null) // the chat open on the Chat page
   const wide = useWide()
   const wideSidebar = useWideSidebar() // the full sidebar only from 2200px
   const [settings, setSettings] = useState<Settings | null>(null)
@@ -229,12 +229,12 @@ export default function App(): JSX.Element {
     void api.getRemoteStatus?.().then(setRemoteStatus)
     const offRemote = api.onRemoteStatus?.(setRemoteStatus)
     const offSteps = api.onStepsChanged?.(() => void api.getSteps().then(setSteps)) // changed on another machine
-    // A notification was clicked: a chat opens on Home, any other run in its log.
+    // A notification was clicked: a chat opens on the Chat page, any other run in its log.
     const offOpenRun = api.onOpenRun((runId) => {
       if (runId.startsWith('chat-')) {
         setLogRunId(null)
         setChatId(runId)
-        setView('home')
+        setView('chat')
       } else setLogRunId(runId)
     })
     const offBoard = api.onBoard((b) => {
@@ -541,6 +541,7 @@ export default function App(): JSX.Element {
                 {(issue || run) && (
                 <TicketPanel
                   wide={wide}
+                  latestRun={latestRun}
                   tabRequest={panelTab}
                   issue={issue}
                   run={run}
@@ -555,7 +556,23 @@ export default function App(): JSX.Element {
                     const hit = shownBoard.issues.find((i) => i.identifier === identifier)
                     if (!hit) return false
                     setSelectedIssue(hit.id)
-                    requestAnimationFrame(() => document.querySelector(`[data-issue="${CSS.escape(hit.id)}"]`)?.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' }))
+                    // Scrolls its card into view and flashes it, so it's easy to spot on a busy board.
+                    requestAnimationFrame(() => {
+                      const el = document.querySelector<HTMLElement>(`[data-issue="${CSS.escape(hit.id)}"]`)
+                      if (!el) return
+                      el.scrollIntoView({ block: 'nearest', inline: 'nearest', behavior: 'smooth' })
+                      // An animation rather than a class, which React would drop when the card re-renders.
+                      const accent = getComputedStyle(el).getPropertyValue('--proj').trim() || getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()
+                      el.getAnimations().forEach((a) => a.id === 'flash' && a.cancel())
+                      el.animate(
+                        [
+                          { outline: `3px solid ${accent}`, outlineOffset: '2px', transform: 'scale(1.02)' },
+                          { outline: `3px solid ${accent}`, outlineOffset: '2px', transform: 'scale(1)', offset: 0.3 },
+                          { outline: '3px solid transparent', outlineOffset: '2px', transform: 'scale(1)' }
+                        ],
+                        { duration: 1400, easing: 'ease-out', id: 'flash' }
+                      )
+                    })
                     return true
                   }}
                   onClose={() => setSelectedIssue(null)}
@@ -599,7 +616,7 @@ export default function App(): JSX.Element {
               covered={!!logRun}
             />
           )}
-          {view === 'home' && settings && <HomeView settings={settings} runs={runs} chatId={chatId} onChat={setChatId} onOpenLog={(id) => setLogRunId(id)} />}
+          {view === 'chat' && settings && <HomeView settings={settings} runs={runs} chatId={chatId} onChat={setChatId} onOpenLog={(id) => setLogRunId(id)} />}
           {view === 'usage' && <UsageView />}
           {view === 'steps' && <StepsView settings={settings} states={board.allStates?.length ? board.allStates : board.states} onSettingsSaved={setSettings} />}
           {view === 'settings' && settings && (

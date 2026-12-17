@@ -35,6 +35,38 @@ const METRICS: Metric[] = [
   { id: 'opusCallShare', label: 'Calls made by Opus', show: pct, share: true }
 ]
 
+// The report from the first week with any runs or tickets, so weeks before Night Shift measured
+// anything don't squeeze the charts into a corner or fill the tables with zeros. At least two weeks
+// stay, so each chart still has a line.
+export function fromFirstUsed(r: FactoryReport): FactoryReport & { skipped: number } {
+  const used = (i: number): boolean => r.actions.some((a) => (a.weeks[i]?.runs ?? 0) > 0) || (r.perTicket[i]?.tickets ?? 0) > 0
+  let first = 0
+  while (first < r.weeks.length && !used(first)) first++
+  const from = Math.max(0, Math.min(first, r.weeks.length - 2))
+  if (!from) return { ...r, skipped: 0 }
+  return {
+    ...r,
+    skipped: from,
+    weeks: r.weeks.slice(from),
+    actions: r.actions.map((a) => ({ ...a, weeks: a.weeks.slice(from) })),
+    perTicket: r.perTicket.slice(from)
+  }
+}
+
+// Where this week's count is heading: so far, plus the last four finished weeks' average day for the
+// days left until Monday. Null when the last week isn't this one or there's nothing to go on.
+export function weekHeading(weeks: string[], vals: (number | null)[], now = Date.now()): number | null {
+  const last = weeks.length - 1
+  if (last < 1) return null
+  const start = new Date(`${weeks[last]}T00:00:00`)
+  const end = new Date(start)
+  end.setDate(end.getDate() + 7)
+  if (now < start.getTime() || now >= end.getTime()) return null
+  const recent = vals.slice(Math.max(0, last - 4), last).map((v) => v ?? 0)
+  const perDay = recent.length ? recent.reduce((a, b) => a + b, 0) / recent.length / 7 : 0
+  return (vals[last] ?? 0) + perDay * ((end.getTime() - now) / DAY)
+}
+
 // Where a marker's date falls on a chart whose points sit in the middle of each week.
 function markerIndex(date: string, weeks: string[]): number | null {
   if (!weeks.length) return null
@@ -46,7 +78,8 @@ function markerIndex(date: string, weeks: string[]): number | null {
 // One measure across the weeks: a line through the weeks with runs (empty weeks are skipped and the
 // line joins across them), this week's point hollow and its last stretch dashed since the week isn't
 // over, and each marker as a dashed vertical line. Hover shows the week's number and its markers.
-function WeekChart({ weeks, vals, show, label, markers, share }: { weeks: string[]; vals: (number | null)[]; show(v: number): string; label: string; markers: UsageMarker[]; share?: boolean }): JSX.Element {
+// heading: for a count, where this week is heading; its hollow dot is drawn there instead of at "so far".
+function WeekChart({ weeks, vals, show, label, markers, share, heading = null }: { weeks: string[]; vals: (number | null)[]; show(v: number): string; label: string; markers: UsageMarker[]; share?: boolean; heading?: number | null }): JSX.Element {
   const [ref, width] = useWidth<HTMLDivElement>(320)
   const [hover, setHover] = useState<number | null>(null)
   const H = 132
@@ -56,11 +89,11 @@ function WeekChart({ weeks, vals, show, label, markers, share }: { weeks: string
   const plotH = H - pad.t - pad.b
   const band = plotW / Math.max(1, n)
   const x = (i: number): number => pad.l + band * (i + 0.5)
-  const nums = vals.filter((v): v is number => v !== null)
+  const nums = [...vals, heading].filter((v): v is number => v !== null)
   const top = share ? 1 : niceMax(Math.max(1e-9, ...nums) * 1.05)
   const y = (v: number): number => pad.t + plotH * (1 - v / top)
-  const pts = vals.map((v, i) => (v === null ? null : ([x(i), y(v)] as Pt)))
   const lastIdx = n - 1
+  const pts = vals.map((v, i) => (i === lastIdx && heading !== null ? ([x(i), y(heading)] as Pt) : v === null ? null : ([x(i), y(v)] as Pt)))
   const done = pts.slice(0, lastIdx).filter((p): p is Pt => p !== null)
   const prev = done[done.length - 1]
   const cur = pts[lastIdx]
@@ -97,8 +130,8 @@ function WeekChart({ weeks, vals, show, label, markers, share }: { weeks: string
         {pts.map((p, i) => p && i !== lastIdx && <circle key={i} cx={p[0]} cy={p[1]} r={hover === i ? 4.5 : 2.5} className="flow-dot s1" />)}
         {cur && <circle cx={cur[0]} cy={cur[1]} r={hover === lastIdx ? 5 : 4} className="proj-dot s1" />}
         {weeks.map((w, i) =>
-          i === 0 || i === lastIdx || (n > 6 && i === Math.floor(lastIdx / 2)) ? (
-            <text key={w} x={x(i)} y={H - 6} textAnchor={i === 0 ? 'start' : i === lastIdx ? 'end' : 'middle'} dx={i === 0 ? -band / 2 + 2 : i === lastIdx ? band / 2 - 2 : 0} className="axis">
+          n <= 6 || i === 0 || i === lastIdx || i === Math.floor(lastIdx / 2) ? (
+            <text key={w} x={x(i)} y={H - 6} textAnchor={n <= 6 ? 'middle' : i === 0 ? 'start' : i === lastIdx ? 'end' : 'middle'} dx={n <= 6 ? 0 : i === 0 ? -band / 2 + 2 : i === lastIdx ? band / 2 - 2 : 0} className="axis">
               {weekLabel(w)}
             </text>
           ) : null
@@ -111,6 +144,12 @@ function WeekChart({ weeks, vals, show, label, markers, share }: { weeks: string
             {hover === lastIdx ? ' · so far' : ''}
           </div>
           <div className="tip-row">{hv === null ? <span>No runs</span> : <b>{show(hv)}</b>}</div>
+          {hover === lastIdx && heading !== null && (
+            <div className="tip-row">
+              <span>Heading for</span>
+              <b>{show(heading)}</b>
+            </div>
+          )}
           {inWeek.map(({ m }) => (
             <div key={m.id} className="tip-row fc-tip-mark">
               <span>
@@ -140,7 +179,15 @@ function ActionPanel({ action, weeks, markers }: { action: FactoryAction; weeks:
         {METRICS.map((m) => (
           <div key={m.id} className="fc-cell">
             <h3 className="u-tile-label">{m.label}</h3>
-            <WeekChart weeks={weeks} vals={action.weeks.map((w) => w[m.id])} show={m.show} label={`${action.name}: ${m.label}`} markers={markers} share={m.share} />
+            <WeekChart
+              weeks={weeks}
+              vals={action.weeks.map((w) => w[m.id])}
+              show={m.show}
+              label={`${action.name}: ${m.label}`}
+              markers={markers}
+              share={m.share}
+              heading={m.id === 'runs' ? weekHeading(weeks, action.weeks.map((w) => w.runs)) : null}
+            />
           </div>
         ))}
       </div>
@@ -309,7 +356,8 @@ export default function FactoryView(): JSX.Element {
     return null
   }
 
-  const action = report?.actions.find((a) => a.name === picked) ?? report?.actions[0]
+  const shown = report ? fromFirstUsed(report) : null
+  const action = shown?.actions.find((a) => a.name === picked) ?? shown?.actions[0]
   const alerts = report?.actions.filter((a) => a.contextAlert) ?? []
   const markers = report?.markers ?? []
 
@@ -353,7 +401,10 @@ export default function FactoryView(): JSX.Element {
           <section className="u-card" aria-labelledby="fc-actions">
             <div className="u-card-head">
               <h2 id="fc-actions">By action</h2>
-              <span className="note">Weekly, by when each run started. This week is so far.</span>
+              <span className="note">
+                Weekly, by when each run started. This week is so far; its run count is drawn where it&apos;s heading.
+                {shown && shown.skipped > 0 ? ` Starts at the first week with runs (${weekLabel(shown.weeks[0])}).` : ''}
+              </span>
             </div>
             {!report.actions.length ? (
               <div className="note">No finished runs with session logs in these weeks.</div>
@@ -374,7 +425,7 @@ export default function FactoryView(): JSX.Element {
                     </button>
                   ))}
                 </div>
-                {action && <ActionPanel action={action} weeks={report.weeks} markers={markers} />}
+                {action && shown && <ActionPanel action={action} weeks={shown.weeks} markers={markers} />}
               </>
             )}
           </section>
@@ -385,7 +436,7 @@ export default function FactoryView(): JSX.Element {
               <span className="note">All of a ticket&apos;s runs added up, counted in the week of its last run.</span>
             </div>
             <div className="fc-ticket">
-              <WeekChart weeks={report.weeks} vals={report.perTicket.map((p) => p.avgCost)} show={money} label="Average cost per ticket" markers={markers} />
+              <WeekChart weeks={shown!.weeks} vals={shown!.perTicket.map((p) => p.avgCost)} show={money} label="Average cost per ticket" markers={markers} />
               <div className="usage-table-wrap fc-table">
                 <table className="usage-table">
                   <thead>
@@ -396,7 +447,7 @@ export default function FactoryView(): JSX.Element {
                     </tr>
                   </thead>
                   <tbody>
-                    {[...report.perTicket].reverse().map((p, i) => (
+                    {[...shown!.perTicket].reverse().map((p, i) => (
                       <tr key={p.week}>
                         <td>
                           {weekLabel(p.week)}
